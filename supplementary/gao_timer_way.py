@@ -11,7 +11,7 @@ import pandas as pd
 import scipy.io
 from scipy.stats import spearmanr
 
-from reach_or_cue.data import load_lifts, load_series, select_test_runs
+from reach_or_cue.way import load_lifts, load_series, select_test_runs
 
 # Gao 2026 valid interval.
 CUE_GUARD = 0.1 # s, earliest valid response after LED
