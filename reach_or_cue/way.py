@@ -19,35 +19,53 @@ def load_mat(path):
         return mat73.loadmat(path)
 
 
-def load_lifts(pdir, pid):
-    p     = _get(load_mat(pdir / f'P{pid}_AllLifts.mat'), 'P')
-    col   = {str(c): i for i, c in enumerate(np.atleast_1d(_get(p, 'ColNames')))}
-    lifts = np.asarray(_get(p, 'AllLifts'), dtype=float)
+def load_lifts(pdir, pid, labels='v2'):
+    p     = mat_field(load_mat(pdir / f'P{pid}_AllLifts.mat'), 'P')
+    col   = {str(c): i for i, c in enumerate(np.atleast_1d(mat_field(p, 'ColNames')))}
+    lifts = np.asarray(mat_field(p, 'AllLifts'), dtype=float)
 
     # Event times on the series clock.
     t0 = lifts[:, col['StartTime']] - lifts[:, col['LEDOn']]
-    return (pd.DataFrame({
-                'run':        lifts[:, col['Run']].astype(int),
-                'led_on':     t0 + lifts[:, col['LEDOn']],
-                'hand_start': t0 + lifts[:, col['tHandStart']],
-                'hand_stop':  t0 + lifts[:, col['tHandStop']],
-                'block':      lifts[:, col['BlockType']].astype(int),
-            })
+    events = pd.DataFrame({
+        'run':        lifts[:, col['Run']].astype(int),
+        'led_on':     t0 + lifts[:, col['LEDOn']],
+        'hand_start': t0 + lifts[:, col['tHandStart']],
+        'hand_stop':  t0 + lifts[:, col['tHandStop']],
+        'block':      lifts[:, col['BlockType']].astype(int),
+    })
+
+    # Version-3 hand start on dev series, missing for excluded and test trials.
+    if labels in ('v3', 'v3x', 'v3bk'):
+        v3  = pd.read_csv(pdir / f'P{pid}_onsets_{labels}.csv').set_index(['run', 'lift'])['onset']
+        key = pd.MultiIndex.from_arrays([events['run'], lifts[:, col['Lift']].astype(int)])
+        events['hand_start_v2'] = events['hand_start']
+        events['hand_start']    = v3.reindex(key).to_numpy()
+    return (events
             .assign(rt=lambda d: d['hand_start'] - d['led_on'])
             .sort_values(['run', 'led_on'])
             .reset_index(drop=True))
 
 
+def load_led_off(pdir, pid):
+    p     = mat_field(load_mat(pdir / f'P{pid}_AllLifts.mat'), 'P')
+    col   = {str(c): i for i, c in enumerate(np.atleast_1d(mat_field(p, 'ColNames')))}
+    lifts = np.asarray(mat_field(p, 'AllLifts'), dtype=float)
+    t0    = lifts[:, col['StartTime']] - lifts[:, col['LEDOn']]
+    return pd.DataFrame({'run':     lifts[:, col['Run']].astype(int),
+                         'led_on':  t0 + lifts[:, col['LEDOn']],
+                         'led_off': t0 + lifts[:, col['LEDOff']]})
+
+
 def load_series(pdir, pid, run):
-    hs  = _get(load_mat(pdir / f'HS_P{pid}_S{run}.mat'), 'hs')
+    hs  = mat_field(load_mat(pdir / f'HS_P{pid}_S{run}.mat'), 'hs')
     out = {}
     for name in ('eeg', 'emg', 'kin'):
-        block = _get(hs, name)
+        block = mat_field(hs, name)
         if block is None:
             continue
         out[name] = {
-            'sig':   np.asarray(_get(block, 'sig'), dtype=float),
-            'fs':    float(_get(block, 'samplingrate', np.nan)),
+            'sig':   np.asarray(mat_field(block, 'sig'), dtype=float),
+            'fs':    float(mat_field(block, 'samplingrate', np.nan)),
             'names': _as_names(block),
         }
     return out
@@ -83,11 +101,11 @@ def select_test_runs(events):
             int(blocks[blocks != WEIGHT_BLOCK].index.max())]
 
 
-def _get(obj, name, default=None):
+def mat_field(obj, name, default=None):
     if isinstance(obj, dict):
         return obj.get(name, default)
     return getattr(obj, name, default)
 
 
 def _as_names(block):
-    return [str(n) for n in np.atleast_1d(_get(block, 'names', []))]
+    return [str(n) for n in np.atleast_1d(mat_field(block, 'names', []))]
