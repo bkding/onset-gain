@@ -8,24 +8,18 @@ import numpy as np
 import pandas as pd
 
 from reach_or_cue.config import FEATURE_SETS, MAIN_WINDOW, MAX_CENSORED, TARGET_FP, WINDOWS
-from reach_or_cue.data import label_times, load_lifts, load_series, select_test_runs
-from reach_or_cue.evaluation import make_model
-from reach_or_cue.features import series_features
-from reach_or_cue.online import (detect_events, first_triggers, ols_slope, prep_windows,
-                                 random_events, score_events, sign_flip_p, simulate, timer_delay,
-                                 tobit)
-
-# Threshold search.
-THR_QUANTILES = 1 - np.logspace(np.log10(5e-5), np.log10(0.5), 160)
-STOP_FP       = 3.0 # x target, end of downward scan
-STOP_RUN      = 3   # consecutive candidates above STOP_FP
+from reach_or_cue.way import label_times, load_lifts, load_series, select_test_runs
+from reach_or_cue.features import EEG_REGIONS, eeg_features, emg_features, series_features
+from reach_or_cue.ica import clean, load_cleaner
+from reach_or_cue.online import (N_RANDOM, choose_threshold, detect_events, first_triggers,
+                                 fit_score, ols_slope, prep_windows, random_events, score_all,
+                                 sign_flip_p, simulate, timer_delay, tobit)
 
 # Bootstrap and random seed.
 N_BOOT = 300
 SEED   = 0
 
-# References and simulation.
-N_RANDOM = 100
+# Simulation repeats.
 SIM_REPS = 20
 
 
@@ -38,6 +32,10 @@ def main():
     parser.add_argument('--participants', default='1,2,3,4,5,6,7,8,9,10,11,12')
     parser.add_argument('--out', default='pseudo_online_out')
     parser.add_argument('--stage', choices=('score', 'evaluate', 'summarize'), default='score')
+    parser.add_argument('--eeg-region', choices=tuple(EEG_REGIONS), default='central')
+    parser.add_argument('--target-fp', type=float, default=TARGET_FP, help='false alarms per min')
+    parser.add_argument('--labels', choices=('v2', 'v3', 'v3x', 'v3bk'), default='v2')
+    parser.add_argument('--ica', help='folder holding fold-wise cleaner_<pid>_<run>.npz')
     args = parser.parse_args()
 
     out_dir = Path(args.out)
@@ -46,18 +44,18 @@ def main():
     for pid in pids:
         if args.stage == 'score':
             score_participant(Path(args.data_root) / f'P{pid}', pid, Path(args.baseline_dir),
-                              out_dir)
+                              out_dir, args.eeg_region, args.target_fp, args.labels, args.ica)
         elif args.stage == 'evaluate':
             evaluate_participant(pid, out_dir)
     if args.stage == 'summarize':
-        summarize(pids, out_dir)
+        summarize(pids, out_dir, args.target_fp)
 
 
-def score_participant(pdir, pid, baseline_dir, out_dir):
+def score_participant(pdir, pid, baseline_dir, out_dir, region, target_fp, labels, ica=None):
     if (out_dir / f'scores_P{pid}.npz').exists():
         print(f'P{pid}: scores cached')
         return
-    events    = load_lifts(pdir, pid)
+    events    = load_lifts(pdir, pid, labels)
     test_runs = select_test_runs(events)
     runs      = sorted(int(r) for r in events['run'].unique() if r not in test_runs)
     c_table   = pd.read_csv(baseline_dir / f'P{pid}' / 'baseline_auc_folds.csv')
@@ -70,9 +68,13 @@ def score_participant(pdir, pid, baseline_dir, out_dir):
                        len(series['emg']['sig']) / series['emg']['fs'])
         ev       = events[events['run'] == run]
         t, label = label_times(duration, ev, 'matched')
-        feats    = series_features(series, t)
+        feats    = (series_features(series, t, region) if ica is None else
+                    pd.concat([eeg_features(series['eeg'], t, region),
+                               emg_features(series['emg'], t)], axis=1))
         data[run] = {'t': t, 'label': label, 'X': feats, 'duration': duration,
                      'prep': prep_windows(ev, t, *WINDOWS[MAIN_WINDOW])}
+        if ica is not None:
+            data[run]['eeg'] = series['eeg']
     cols = {'EMG': [c for c in feats.columns if c.startswith('emg_')],
             'EEG': [c for c in feats.columns if c.startswith('eeg_')]}
     cols['EEG+EMG'] = cols['EEG'] + cols['EMG']
@@ -81,17 +83,20 @@ def score_participant(pdir, pid, baseline_dir, out_dir):
     arrays, rows = {}, []
     for held in runs:
         train_runs = [r for r in runs if r != held]
+        if ica is not None:
+            data = _clean_fold(data, load_cleaner(ica, pid, held), region)
         for fset in FEATURE_SETS:
             c = float(c_table.loc[(c_table['held_series'] == held) &
                                   (c_table['features'] == fset), 'c_chosen'].iloc[0])
-            arrays[f'{fset}|{held}'] = _fit_score(data, train_runs, held, cols[fset], c)
+            arrays[f'{fset}|{held}'], n_iter = fit_score(data, train_runs, held, cols[fset], c)
 
             # Out-of-fold training scores for the threshold.
-            oof = {j: _fit_score(data, [r for r in train_runs if r != j], j, cols[fset], c)
+            oof = {j: fit_score(data, [r for r in train_runs if r != j], j, cols[fset], c)[0]
                    for j in train_runs}
-            thr, fp, det = _choose_threshold(oof, data, train_runs)
+            thr, fp, det = choose_threshold(oof, data, train_runs, target_fp)
             rows.append({'pid': pid, 'held': held, 'features': fset, 'c': c,
-                         'threshold': thr, 'train_fp_min': fp, 'train_detect': det})
+                         'threshold': thr, 'train_fp_min': fp, 'train_detect': det,
+                         'n_iter': n_iter})
         print(f'  P{pid} S{held} scored', flush=True)
     for run in runs:
         arrays[f't|{run}'] = data[run]['t']
@@ -120,21 +125,21 @@ def evaluate_participant(pid, out_dir):
             th   = float(thr.loc[(thr['held'] == run) & (thr['features'] == fset),
                                  'threshold'].iloc[0])
             trig = detect_events(t, scores[f'{fset}|{run}'], th)
-            ev_rows += _score_all(pid, run, fset, trig, preps)
+            ev_rows += score_all(pid, run, fset, trig, preps)
             trial_rows += first_triggers(pid, run, fset, trig, ev)
 
             # Rate-matched random detector.
             rate = len(trig) / ((t[-1] - t[0]) / 60)
             for rep in range(N_RANDOM):
                 rand = random_events(rng, rate, t[0], t[-1])
-                ev_rows += _score_all(pid, run, f'Random ({fset} rate)', rand, preps, rep)
+                ev_rows += score_all(pid, run, f'Random ({fset} rate)', rand, preps, rep)
 
         # Cue timer, delay chosen on the other dev series.
         train = events[events['run'] != run]
         for name, (pre, post) in WINDOWS.items():
             d    = timer_delay(train, pre, post)
             trig = np.sort(ev['led_on'].dropna().to_numpy() + d)
-            ev_rows += [r for r in _score_all(pid, run, 'Cue timer', trig, preps)
+            ev_rows += [r for r in score_all(pid, run, 'Cue timer', trig, preps)
                         if r['window'] == name]
     pd.DataFrame(ev_rows).to_csv(out_dir / f'events_P{pid}.csv', index=False)
 
@@ -180,7 +185,7 @@ def evaluate_participant(pid, out_dir):
     print(f'P{pid}: evaluated', flush=True)
 
 
-def summarize(pids, out_dir):
+def summarize(pids, out_dir, target_fp):
     ev = pd.concat([pd.read_csv(out_dir / f'events_P{p}.csv') for p in pids], ignore_index=True)
     ev['leads'] = ev['leads'].fillna('')
 
@@ -243,47 +248,21 @@ def summarize(pids, out_dir):
         print(sim_sum.groupby('kind')[['beta', 'beta_naive_hits', 'censored_pct']]
                      .agg(['mean', 'min', 'max']).to_string())
         print(tests.to_string())
-    _plot(per_sub, sl, sim_sum, out_dir)
+    _plot(per_sub, sl, sim_sum, out_dir, target_fp)
 
 
-def _fit_score(data, train_runs, score_run, cols, c):
-    X = pd.concat([data[r]['X'][data[r]['label'] >= 0] for r in train_runs])
-    y = np.concatenate([data[r]['label'][data[r]['label'] >= 0] for r in train_runs])
-    model = make_model(c).fit(X[cols], y)
-    return model.predict_proba(data[score_run]['X'][cols])[:, 1]
+def _clean_fold(data, cleaner, region):
+    # EEG features of every series recomputed with the cleaner of this fold.
+    out = {}
+    for run, d in data.items():
+        X = d['X'].copy()
+        eeg = eeg_features(clean(d['eeg'], cleaner), d['t'], region)
+        X[eeg.columns] = eeg.to_numpy()
+        out[run] = {**d, 'X': X}
+    return out
 
 
-def _choose_threshold(oof, data, train_runs):
-    allscores = np.concatenate(list(oof.values()))
-    cands     = np.unique(np.quantile(allscores, THR_QUANTILES))[::-1]
-    best, over = (-1.0, np.inf, cands[0]), 0
-    for th in cands:
-        n_hit = n_trial = n_fp = 0
-        free  = 0.0
-        for j in train_runs:
-            r = score_events(detect_events(data[j]['t'], oof[j], th), data[j]['prep'])
-            n_hit += r['n_hit']; n_trial += r['n_trials']; n_fp += r['n_fp']; free += r['free_min']
-        fp, det = n_fp / free, n_hit / max(n_trial, 1)
-        if fp <= TARGET_FP and (det > best[0] or (det == best[0] and fp < best[1])):
-            best = (det, fp, th)
-        over = over + 1 if fp > STOP_FP * TARGET_FP else 0
-        if over >= STOP_RUN:
-            break
-    return best[2], best[1], best[0]
-
-
-def _score_all(pid, run, detector, trig, preps, rep=0):
-    rows = []
-    for name, p in preps.items():
-        r = score_events(trig, p)
-        rows.append({'pid': pid, 'run': run, 'detector': detector, 'window': name, 'rep': rep,
-                     'n_trials': r['n_trials'], 'n_hit': r['n_hit'], 'n_fp': r['n_fp'],
-                     'n_motion': r['n_motion'], 'free_min': r['free_min'],
-                     'leads': ';'.join(f'{x:.4f}' for x in r['leads'])})
-    return rows
-
-
-def _plot(per_sub, sl, sim_sum, out_dir):
+def _plot(per_sub, sl, sim_sum, out_dir, target_fp):
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.4))
 
     # Operating points, main window.
@@ -295,7 +274,7 @@ def _plot(per_sub, sl, sim_sum, out_dir):
         ax.scatter(g['lead_med_ms'], g['detect_pct'], color=color, s=18, label=det)
     ax.set_xlabel('Median lead before hand start (ms)')
     ax.set_ylabel('Detection rate (%)')
-    ax.set_title('Window [HS-1.0, HS+0.15] s, threshold for 1 FP/min', fontsize=9)
+    ax.set_title(f'Window [HS-1.0, HS+0.15] s, threshold for {target_fp:g} FP/min', fontsize=9)
     ax.legend(fontsize=7)
 
     # Slopes per subject.
