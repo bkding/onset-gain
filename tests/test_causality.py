@@ -38,7 +38,7 @@ C_FILE = {'way':    ('../results/way/2026-11-29_slot_gain/c_{pid}.csv',
                      '../results/way/2026-11-29_slot_gain_timeclip/c_{pid}.csv'),
           'thapa':  ('../results/thapa/2026-11-29_linear_stage1/c_{pid}.csv', None),
           'kueper': ('../results/kueper/2026-11-29_linear_stage1/c_{pid}.csv', None)}
-EEGNET_LOW = {'way': 0.1, 'thapa': 0.1, 'kueper': 0.05} # Hz, A2
+EEGNET_LOW = {'way': 0.1, 'thapa': 0.1, 'kueper': 0.05} # Hz, low cut-off chosen per dataset
 
 # Cases: one dev run each; thapa1000 covers the 1000 Hz anti-alias and decimation path.
 CASES = {'way':       {'dataset': 'way', 'pid': 1, 'run': 1, 'data_root': '../data/way',

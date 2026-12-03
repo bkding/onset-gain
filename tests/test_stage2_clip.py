@@ -27,7 +27,7 @@ FAR   = 50.0       # value outside the risk set, never fitted
 
 
 def main():
-    checks = [('off: identical to the round-5b functions', check_off_identical),
+    checks = [('off: identical to the functions without clipping', check_off_identical),
               ('on: fit unchanged, in-range values kept, out-of-range values at the bound',
                check_on_values),
               ('Time never clipped', check_time_never_clipped),
@@ -241,7 +241,7 @@ def _assert_same_fit(a, b):
     assert np.array_equal(a[1], b[1]) and np.array_equal(a[2], b[2]), 'standardization differs'
 
 
-# Round-5b second stage, verbatim, as the reference for the off path.
+# Second stage without clipping, verbatim, as the reference for the off path.
 
 def _old_fit(Z, y, c):
     mu, sd = Z.mean(axis=0), np.clip(Z.std(axis=0), 1e-12, None)

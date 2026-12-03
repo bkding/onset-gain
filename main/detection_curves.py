@@ -55,12 +55,13 @@ def main():
                                                  'hit-window end.')
     parser.add_argument('dataset', choices=('way', 'thapa', 'kueper'))
     parser.add_argument('data_root')
-    parser.add_argument('scores', help='timing_model folder with --source round4, '
+    parser.add_argument('scores', help='timing_model folder with --source timing_model, '
                                        'else information_gain folder')
-    parser.add_argument('--source', choices=('round4', 'slot'), default='slot')
+    parser.add_argument('--source', choices=('timing_model', 'information_gain'),
+                        default='information_gain')
     parser.add_argument('--extra', help='decoder slot folders, name=folder, comma-separated')
     parser.add_argument('--events', help='Thapa events folder or Kueper split.csv')
-    parser.add_argument('--ica', help='round-4 cleaner folder, F2a only')
+    parser.add_argument('--ica', help='ICA folder, --source timing_model only')
     parser.add_argument('--participants')
     parser.add_argument('--out', default='curves_out')
     parser.add_argument('--stage', choices=('fit', 'summarize', 'pe'), default='fit')
@@ -76,9 +77,10 @@ def main():
                                                'the main one (no new detectors)')
     parser.add_argument('--score-clip', action='store_true',
                         help='Time+X detectors: clip first-stage scores to the second-stage '
-                             'training range (B7); slot source only')
+                             'training range; --source information_gain only')
     args = parser.parse_args()
-    assert not (args.score_clip and args.source == 'round4'), '--score-clip needs --source slot'
+    assert not (args.score_clip and args.source == 'timing_model'), \
+        '--score-clip needs --source information_gain'
     if args.fp_levels:
         _set_levels(tuple(float(x) for x in args.fp_levels.split(',')))
 
@@ -99,7 +101,8 @@ def fit_subject(args, pid, out_dir):
     if path.exists():
         print(f'{pid}: cached')
         return
-    scores = (round4_scores(args, pid) if args.source == 'round4' else slot_scores(args, pid))
+    scores = (timing_model_scores(args, pid) if args.source == 'timing_model'
+              else slot_scores(args, pid))
     preps  = PREPS[args.dataset](args, pid, scores['t'])
     runs   = sorted(scores['t'])
     rng    = np.random.default_rng(SEED + zlib.crc32(str(pid).encode()))
@@ -116,8 +119,8 @@ def fit_subject(args, pid, out_dir):
                 th, tr_fp, tr_det = choose_threshold(s_train, data, train, fp)
                 thr_rows.append({'pid': pid, 'held': held, 'detector': det, 'fp_target': fp,
                                  'threshold': th, 'train_fp_min': tr_fp, 'train_detect': tr_det,
-                                 'round4_threshold': scores.get('r4_thr', {}).get((det, held),
-                                                                                  np.nan)})
+                                 'round4_threshold': scores.get('model_thr', {}).get((det, held),
+                                                                                     np.nan)})
                 trig = detect_events(t, s_held, th)
                 rate = len(trig) / ((t[-1] - t[0]) / 60)
                 rand = [random_events(rng, rate, t[0], t[-1]) for _ in range(N_RANDOM)]
@@ -138,15 +141,15 @@ def fit_subject(args, pid, out_dir):
     print(f'{pid}: done, test runs untouched', flush=True)
 
 
-def round4_scores(args, pid):
-    # Cached round-4 held-out scores; training-run scores rebuilt with each fold's cached C.
+def timing_model_scores(args, pid):
+    # Cached timing-model held-out scores; training-run scores rebuilt with each fold's cached C.
     z     = np.load(Path(args.scores) / f'scores_{pid}.npz')
     thr   = pd.read_csv(Path(args.scores) / f'thresholds_{pid}.csv')
     units = timing.LOADERS[args.dataset](Namespace(data_root=args.data_root, events=args.events,
                                                    labels=None), pid)
     runs  = sorted(units)
     for r in runs:
-        assert np.array_equal(units[r]['t'], z[f't|{r}']), 'grid differs from round 4'
+        assert np.array_equal(units[r]['t'], z[f't|{r}']), 'grid differs from the timing model'
     out = {'t': {r: z[f't|{r}'] for r in runs}, 'det': {d: {} for d in DETECTORS[args.dataset]}}
     for held in runs:
         train   = [r for r in runs if r != held]
@@ -159,7 +162,7 @@ def round4_scores(args, pid):
             build = timing.model_builder(args.dataset, det, X[held].columns, timing.N_KNOTS)
             oof   = timing.oof_scores(units, X, train, build, float(row['c'].iloc[0]))
             out['det'][det][held] = (z[f'{det}|{held}'], oof)
-            out.setdefault('r4_thr', {})[(det, held)] = float(row['threshold'].iloc[0])
+            out.setdefault('model_thr', {})[(det, held)] = float(row['threshold'].iloc[0])
         print(f'  {pid} {held}: training scores rebuilt', flush=True)
     return out
 

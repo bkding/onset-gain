@@ -52,7 +52,7 @@ def main():
     parser.add_argument('--causal-sample', action='store_true',
                         help='features at the last sample at or before each grid point')
     parser.add_argument('--score-clip', action='store_true',
-                        help='clip first-stage scores to the second-stage training range (B7)')
+                        help='clip first-stage scores to the second-stage training range')
     args = parser.parse_args()
 
     out_dir = Path(args.out)

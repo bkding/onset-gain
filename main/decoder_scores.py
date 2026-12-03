@@ -40,7 +40,7 @@ def main():
     parser.add_argument('--main-mode', choices=('loose', 'strict'),
                         help='second-stage main mode (default per dataset)')
     parser.add_argument('--score-clip', action='store_true',
-                        help='second stage: clip first-stage scores to the training range (B7)')
+                        help='second stage: clip first-stage scores to the training range')
     args = parser.parse_args()
     assert not args.pf or args.decoder == 'eegnet', '--pf is for EEGNet'
 
