@@ -215,7 +215,7 @@ def block_ids(t):
 
 def load_way(args, pid):
     pdir      = Path(args.data_root) / f'P{pid}'
-    events    = load_lifts(pdir, pid, args.labels or 'v3')
+    events    = load_lifts(pdir, pid, args.labels or 'audit')
     test_runs = select_test_runs(load_lifts(pdir, pid))
     leds      = load_led_off(pdir, pid)
     units = {}
@@ -230,8 +230,8 @@ def load_way(args, pid):
         timef = pd.DataFrame({'tf_led_on': state, 'tf_led': tf_led,
                               'tf_ledoff': time_since(t, led['led_off'], 0.0)})
         start = ev['hand_start']
-        if 'hand_start_v2' in ev:
-            start = start.fillna(np.minimum(ev['led_on'], ev['hand_start_v2']))
+        if 'hand_start_dataset' in ev:
+            start = start.fillna(np.minimum(ev['led_on'], ev['hand_start_dataset']))
         valid = (ev['hand_start'].notna() & (ev['rt'] >= MIN_RT)).to_numpy()
         moves = {'start': start.to_numpy(), 'onset': ev['hand_start'].to_numpy(),
                  'hi': (ev['hand_stop'] + AFTER).to_numpy(), 'valid': valid,

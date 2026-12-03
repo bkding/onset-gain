@@ -48,7 +48,7 @@ def main():
     parser.add_argument('--participants', default='1,2,3,4,5,6,7,8,9,10,11,12')
     parser.add_argument('--out', default='deconvolution_out')
     parser.add_argument('--stage', choices=('fit', 'summarize'), default='fit')
-    parser.add_argument('--labels', choices=('v2', 'v3'), default='v2')
+    parser.add_argument('--labels', choices=('dataset', 'audit'), default='dataset')
     parser.add_argument('--split-onset', action='store_true',
                         help='also drop the pre- and post-onset parts of the hand-start kernel')
     parser.add_argument('--ica', help='folder holding fold-wise cleaner_<pid>_<run>.npz')
@@ -257,7 +257,7 @@ def summarize_split(pids, out_dir):
     _plot_kernels(pids, ident, out_dir, baseline=True)
 
 
-def _events(pdir, pid, labels='v2'):
+def _events(pdir, pid, labels='dataset'):
     p     = mat_field(load_mat(pdir / f'P{pid}_AllLifts.mat'), 'P')
     col   = {str(c): i for i, c in enumerate(np.atleast_1d(mat_field(p, 'ColNames')))}
     lifts = np.asarray(mat_field(p, 'AllLifts'), dtype=float)
@@ -274,12 +274,12 @@ def _events(pdir, pid, labels='v2'):
                        'replace':    t0 + lifts[:, col['tReplace']],
                        'hand_stop':  t0 + lifts[:, col['tHandStop']]})
 
-    # Version-3 hand start; excluded trials keep the v2 time and are masked.
+    # Audit hand start; excluded trials keep the dataset time and are masked.
     ev['excluded'] = False
-    if labels == 'v3':
-        v3 = pd.read_csv(pdir / f'P{pid}_onsets_v3.csv')
-        ev = ev.merge(v3, on=['run', 'lift'], how='left')
-        ev['excluded']   = ev['onset'].isna() & ev['run'].isin(v3['run'].unique())
+    if labels == 'audit':
+        audit = pd.read_csv(pdir / f'P{pid}_onsets_audit.csv')
+        ev = ev.merge(audit, on=['run', 'lift'], how='left')
+        ev['excluded']   = ev['onset'].isna() & ev['run'].isin(audit['run'].unique())
         ev['hand_start'] = ev['onset'].fillna(ev['hand_start'])
         ev = ev.drop(columns='onset')
     return ev

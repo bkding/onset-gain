@@ -34,7 +34,8 @@ def main():
     parser.add_argument('--stage', choices=('score', 'evaluate', 'summarize'), default='score')
     parser.add_argument('--eeg-region', choices=tuple(EEG_REGIONS), default='central')
     parser.add_argument('--target-fp', type=float, default=TARGET_FP, help='false alarms per min')
-    parser.add_argument('--labels', choices=('v2', 'v3', 'v3x', 'v3bk'), default='v2')
+    parser.add_argument('--labels', choices=('dataset', 'audit', 'audit_strict', 'audit_bk'),
+                        default='dataset')
     parser.add_argument('--ica', help='folder holding fold-wise cleaner_<pid>_<run>.npz')
     args = parser.parse_args()
 

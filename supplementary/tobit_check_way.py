@@ -15,7 +15,7 @@ def main():
                                                  'slopes on alternative reaction times and by RT '
                                                  'bin.')
     parser.add_argument('online_dir', help='pseudo_online_way folder')
-    parser.add_argument('onsets', help='onsets_v3.csv from onsets_way.py')
+    parser.add_argument('onsets', help='onsets_audit.csv from onsets_way.py')
     parser.add_argument('--out', required=True)
     args = parser.parse_args()
     online, out = Path(args.online_dir), Path(args.out)
@@ -33,15 +33,15 @@ def main():
              for x, r in zip(lf['led_on'], lf['run'])]
         o = o.iloc[j].reset_index(drop=True)
         assert np.allclose(o['onset'], lf['hand_start'])
-        t = pd.concat([st, o[['anchor', 'emg_onset', 'v2', 'led']]], axis=1)
-        t['rt_peak'] = t['anchor'] - t['led']
-        t['rt_emg']  = t['emg_onset'] - t['led']
-        t['rt_v2']   = t['v2'] - t['led']
-        t['to_peak'] = t['rt_peak'] - t['rt']
+        t = pd.concat([st, o[['anchor', 'emg_onset', 'dataset', 'led']]], axis=1)
+        t['rt_peak']    = t['anchor'] - t['led']
+        t['rt_emg']     = t['emg_onset'] - t['led']
+        t['rt_dataset'] = t['dataset'] - t['led']
+        t['to_peak']    = t['rt_peak'] - t['rt']
         trials.append(t)
         g = t[~t['pre_cue']]
         row = {'pid': pid, 'n': len(g), 'rt_iqr': g['rt'].quantile(0.75) - g['rt'].quantile(0.25)}
-        for x in ('rt', 'rt_peak', 'rt_emg', 'rt_v2'):
+        for x in ('rt', 'rt_peak', 'rt_emg', 'rt_dataset'):
             ok = g[x].notna()
             row[f'tobit_on_{x}'] = tobit(g.loc[ok, x].to_numpy(), g.loc[ok, 'y'].to_numpy(),
                                         g.loc[ok, 'censored'].to_numpy())[1]
@@ -62,7 +62,7 @@ def main():
     allt = pd.concat(trials, ignore_index=True)
     allt.to_csv(out / 'trials.csv', index=False)
 
-    # Time from v3 onset to peak speed by RT bin.
+    # Time from audit onset to peak speed by RT bin.
     allt = allt[~allt['pre_cue']]
     allt['rt_bin'] = pd.cut(allt['rt'], [0, 0.3, 0.45, 0.6, 0.8, 1.2, 1.6, 10])
     bins = allt.groupby('rt_bin', observed=True).agg(

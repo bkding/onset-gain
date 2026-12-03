@@ -36,7 +36,8 @@ def main():
     parser.add_argument('--participants')
     parser.add_argument('--out', default='slot_out')
     parser.add_argument('--stage', choices=('fit', 'gain', 'summarize'), default='fit')
-    parser.add_argument('--labels', default=None, help='way: v3 or v3bk; thapa: dataset or audit')
+    parser.add_argument('--labels', default=None,
+                        help='way: audit or audit_bk; thapa: dataset or audit')
     parser.add_argument('--ica', help='folder holding cleaner_<pid>_<run>.npz')
     parser.add_argument('--signals', help='comma-separated subset of signals')
     parser.add_argument('--keys', help='comma-separated label keys, e.g. -0.50,+0.00,det')

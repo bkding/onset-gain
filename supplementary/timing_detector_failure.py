@@ -32,7 +32,7 @@ def main():
         z   = np.load(scores / f'scores_{pid}.npz')
         thr = pd.read_csv(scores / f'thresholds_{pid}.csv')
         thr = thr[thr['model'] == 'Time'].set_index('held')
-        ev  = load_lifts(data / f'P{pid}', pid, 'v3')
+        ev  = load_lifts(data / f'P{pid}', pid, 'audit')
         for run in sorted(int(k.split('|')[1]) for k in z.files if k.startswith('Time|')):
             t, s = z[f't|{run}'], z[f'Time|{run}']
             th   = float(thr.loc[run, 'threshold'])
@@ -70,7 +70,7 @@ def _plot(scores, data, out):
         z   = np.load(scores / f'scores_{pid}.npz')
         thr = pd.read_csv(scores / f'thresholds_{pid}.csv')
         thr = thr[thr['model'] == 'Time'].set_index('held')
-        ev  = load_lifts(data / f'P{pid}', pid, 'v3')
+        ev  = load_lifts(data / f'P{pid}', pid, 'audit')
         run = sorted(int(k.split('|')[1]) for k in z.files if k.startswith('Time|'))[1]
         t, s = z[f't|{run}'], z[f'Time|{run}']
         e = ev[(ev['run'] == run) & ev['hand_start'].notna()]

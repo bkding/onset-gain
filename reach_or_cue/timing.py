@@ -197,7 +197,7 @@ def time_since_on(t, on, off):
 
 def load_way(args, pid):
     pdir      = Path(args.data_root) / f'P{pid}'
-    labels    = args.labels or 'v3'
+    labels    = args.labels or 'audit'
     events    = load_lifts(pdir, pid, labels)
     test_runs = select_test_runs(load_lifts(pdir, pid))
     leds      = load_led_off(pdir, pid)

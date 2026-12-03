@@ -89,7 +89,7 @@ def main():
     kern = kern.assign(scale=np.where(kern['dataset'] == 'WAY', 0.1, 1.0))
     kern = kern.assign(amp_uV=kern['amp'] * kern['scale'], peak_uV=kern['min'] * kern['scale'])
     kern_g = kern.groupby('dataset')[['amp_uV', 'peak_uV']].agg(['mean', 'std', 'count'])
-    kern_g.to_csv(out / 'round4_deconvolution_kernels.csv')
+    kern_g.to_csv(out / 'deconvolution_kernels.csv')
     with pd.option_context('display.width', 200, 'display.float_format', '{:.3f}'.format):
         print(group.to_string())
         print(kern_g.to_string())

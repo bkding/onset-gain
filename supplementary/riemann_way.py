@@ -30,7 +30,7 @@ def main():
     parser.add_argument('--participants', default='1,2,3,4,5,6,7,8,9,10,11,12')
     parser.add_argument('--out', default='riemann_out')
     parser.add_argument('--reference', help='baseline_auc_folds.csv with the EEG row to compare')
-    parser.add_argument('--labels', choices=('v2', 'v3'), default='v2')
+    parser.add_argument('--labels', choices=('dataset', 'audit'), default='dataset')
     args = parser.parse_args()
 
     out_dir = Path(args.out)

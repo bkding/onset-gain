@@ -19,7 +19,7 @@ def load_mat(path):
         return mat73.loadmat(path)
 
 
-def load_lifts(pdir, pid, labels='v2'):
+def load_lifts(pdir, pid, labels='dataset'):
     p     = mat_field(load_mat(pdir / f'P{pid}_AllLifts.mat'), 'P')
     col   = {str(c): i for i, c in enumerate(np.atleast_1d(mat_field(p, 'ColNames')))}
     lifts = np.asarray(mat_field(p, 'AllLifts'), dtype=float)
@@ -34,12 +34,13 @@ def load_lifts(pdir, pid, labels='v2'):
         'block':      lifts[:, col['BlockType']].astype(int),
     })
 
-    # Version-3 hand start on dev series, missing for excluded and test trials.
-    if labels in ('v3', 'v3x', 'v3bk'):
-        v3  = pd.read_csv(pdir / f'P{pid}_onsets_{labels}.csv').set_index(['run', 'lift'])['onset']
-        key = pd.MultiIndex.from_arrays([events['run'], lifts[:, col['Lift']].astype(int)])
-        events['hand_start_v2'] = events['hand_start']
-        events['hand_start']    = v3.reindex(key).to_numpy()
+    # Audit hand start on dev series, missing for excluded and test trials.
+    if labels in ('audit', 'audit_strict', 'audit_bk'):
+        audit = (pd.read_csv(pdir / f'P{pid}_onsets_{labels}.csv')
+                 .set_index(['run', 'lift'])['onset'])
+        key   = pd.MultiIndex.from_arrays([events['run'], lifts[:, col['Lift']].astype(int)])
+        events['hand_start_dataset'] = events['hand_start']
+        events['hand_start']         = audit.reindex(key).to_numpy()
     return (events
             .assign(rt=lambda d: d['hand_start'] - d['led_on'])
             .sort_values(['run', 'led_on'])

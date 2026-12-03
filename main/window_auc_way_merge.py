@@ -27,7 +27,8 @@ def main():
     parser.add_argument('data_root', help='folder holding P1, P2, ... subfolders')
     parser.add_argument('run_dir', help='folder holding P#/baseline_auc_folds.csv')
     parser.add_argument('--rest', choices=('matched', 'all'), default='matched')
-    parser.add_argument('--labels', choices=('v2', 'v3', 'v3x', 'v3bk'), default='v2')
+    parser.add_argument('--labels', choices=('dataset', 'audit', 'audit_strict', 'audit_bk'),
+                        default='dataset')
     args = parser.parse_args()
 
     run_dir = Path(args.run_dir)
@@ -67,7 +68,7 @@ def main():
     _plot(subject, run_dir)
 
 
-def cue_folds(pdir, pid, rest_mode, labels='v2'):
+def cue_folds(pdir, pid, rest_mode, labels='dataset'):
     events    = load_lifts(pdir, pid, labels)
     test_runs = select_test_runs(events)
     led       = _led_intervals(pdir, pid)

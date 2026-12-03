@@ -8,7 +8,8 @@ import scipy.signal
 from sklearn.metrics import roc_auc_score
 
 from reach_or_cue.cli import participants
-from reach_or_cue.decoders import AA_ORDER, BP_ORDER, DECODERS, fit_eegnet, fit_eegnet_pf, fit_xdawn
+from reach_or_cue.decoders import (AA_ORDER, BP_ORDER, DECODERS, fit_eegnet, fit_eegnet_inner,
+                                   fit_xdawn)
 from reach_or_cue.features import causal_filter
 from reach_or_cue.gain import gain_subject
 from reach_or_cue.ica import load_cleaner
@@ -33,7 +34,7 @@ def main():
     parser.add_argument('--timing-from', help='information_gain folder with Time scores and labels')
     parser.add_argument('--out', required=True)
     parser.add_argument('--stage', choices=('fit', 'gain'), default='fit')
-    parser.add_argument('--pf', action='store_true',
+    parser.add_argument('--inner', action='store_true',
                         help='EEGNet with inner networks only: training runs scored out of '
                              'sample, held-out run scored by the mean inner logit')
     parser.add_argument('--stage2-c', type=float, default=C_STAGE2, help='second-stage C')
@@ -42,7 +43,7 @@ def main():
     parser.add_argument('--score-clip', action='store_true',
                         help='second stage: clip first-stage scores to the training range')
     args = parser.parse_args()
-    assert not args.pf or args.decoder == 'eegnet', '--pf is for EEGNet'
+    assert not args.inner or args.decoder == 'eegnet', '--inner is for EEGNet'
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -105,7 +106,7 @@ def fit_subject(args, pid, out_dir):
             if not any((y[r] == 1).any() for r in train):
                 continue
             t0 = time.time()
-            fit = fit_eegnet_pf if getattr(args, 'pf', False) else FITTERS[args.decoder]
+            fit = fit_eegnet_inner if getattr(args, 'inner', False) else FITTERS[args.decoder]
             out = fit(sig, ends, y, units, train, held, step, cfg, k in strict_keys)
             s_held, s_blk, info = out[:3]
             if len(out) > 3:

@@ -42,7 +42,7 @@ EEGNET_LOW = {'way': 0.1, 'thapa': 0.1, 'kueper': 0.05} # Hz, low cut-off chosen
 
 # Cases: one dev run each; thapa1000 covers the 1000 Hz anti-alias and decimation path.
 CASES = {'way':       {'dataset': 'way', 'pid': 1, 'run': 1, 'data_root': '../data/way',
-                       'events': None, 'labels': 'v3',
+                       'events': None, 'labels': 'audit',
                        'ica': '../results/way/2026-11-27_ica_fits'},
          'thapa':     {'dataset': 'thapa', 'pid': 1, 'run': (1, 1), 'data_root': '../data/thapa',
                        'events': '../results/thapa/2026-11-27_onsets', 'labels': None,
@@ -66,7 +66,7 @@ CUE_FROM  = 120.0 # s
 STATE_COL = {'way': 'tf_led_on', 'thapa': 'tf_cue'}
 
 # Event time columns per dataset.
-WAY_LIFT_COLS = ('led_on', 'hand_start', 'hand_stop', 'hand_start_v2')
+WAY_LIFT_COLS = ('led_on', 'hand_start', 'hand_stop', 'hand_start_dataset')
 WAY_LED_COLS  = ('led_on', 'led_off')
 WAY_ENDS      = ('led_off', 'hand_stop')
 THAPA_COLS    = ('tone', 'end', 'onset', 'audit_onset', 'audit_anchor', 'ret_start', 'ret_end')

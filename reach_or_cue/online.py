@@ -47,8 +47,8 @@ def random_events(rng, rate, t0, t1):
 
 def prep_windows(ev, t, pre, post, cue_guard=None):
     start = ev['hand_start']
-    if 'hand_start_v2' in ev:
-        start = start.fillna(np.minimum(ev['led_on'], ev['hand_start_v2']))
+    if 'hand_start_dataset' in ev:
+        start = start.fillna(np.minimum(ev['led_on'], ev['hand_start_dataset']))
     valid = ev.assign(mask_start=start)[start.notna()].sort_values('mask_start')
     use   = valid[valid['hand_start'].notna() & (valid['rt'] >= MIN_RT)]
 

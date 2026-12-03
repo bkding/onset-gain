@@ -39,7 +39,7 @@ TESTS   = (('Time', 'EEG'), ('Time+EEG', 'Time'), ('EEGNet', 'EEG'))
 TEST_AT = ('end+0.00', 1.0)
 
 # Comparison at the actual false-alarm rate: best detection with actual rate at or below r.
-PE_RATES = (0.5, 1.0, 2.0) # per min
+ACTUAL_RATES = (0.5, 1.0, 2.0) # per min
 
 # Random references and unscored grid points.
 SEED     = 0
@@ -64,7 +64,7 @@ def main():
     parser.add_argument('--ica', help='ICA folder, --source timing_model only')
     parser.add_argument('--participants')
     parser.add_argument('--out', default='curves_out')
-    parser.add_argument('--stage', choices=('fit', 'summarize', 'pe'), default='fit')
+    parser.add_argument('--stage', choices=('fit', 'summarize', 'actual'), default='fit')
     parser.add_argument('--fp-levels', help='nominal budgets per min, comma-separated; every '
                                             'window then uses all of them')
     parser.add_argument('--mode', choices=('loose', 'strict'),
@@ -72,7 +72,7 @@ def main():
     parser.add_argument('--stage2-c', type=float, default=C_STAGE2, help='second-stage C')
     parser.add_argument('--extra-alone', action='store_true',
                         help='extra decoders as standalone detectors only')
-    parser.add_argument('--from-dir', help='pe stage: folder holding operating_points.csv')
+    parser.add_argument('--from-dir', help='actual stage: folder holding operating_points.csv')
     parser.add_argument('--scores-extra', help='more score folders, comma-separated, read after '
                                                'the main one (no new detectors)')
     parser.add_argument('--score-clip', action='store_true',
@@ -93,7 +93,7 @@ def main():
     elif args.stage == 'summarize':
         summarize(args, pids, out_dir)
     else:
-        summarize_pe(args, out_dir)
+        summarize_actual(args, out_dir)
 
 
 def fit_subject(args, pid, out_dir):
@@ -119,8 +119,8 @@ def fit_subject(args, pid, out_dir):
                 th, tr_fp, tr_det = choose_threshold(s_train, data, train, fp)
                 thr_rows.append({'pid': pid, 'held': held, 'detector': det, 'fp_target': fp,
                                  'threshold': th, 'train_fp_min': tr_fp, 'train_detect': tr_det,
-                                 'round4_threshold': scores.get('model_thr', {}).get((det, held),
-                                                                                     np.nan)})
+                                 'timing_model_threshold': (scores.get('model_thr', {})
+                                                            .get((det, held), np.nan))})
                 trig = detect_events(t, s_held, th)
                 rate = len(trig) / ((t[-1] - t[0]) / 60)
                 rand = [random_events(rng, rate, t[0], t[-1]) for _ in range(N_RANDOM)]
@@ -219,7 +219,7 @@ def slot_scores(args, pid, key='det'):
 
 
 def preps_way(args, pid, grids):
-    ev = load_lifts(Path(args.data_root) / f'P{pid}', pid, 'v3')
+    ev = load_lifts(Path(args.data_root) / f'P{pid}', pid, 'audit')
     return {r: {w: prep_windows(ev[ev['run'] == r], t, pre, post)
                 for w, (pre, post, _) in WINDOWS.items()} for r, t in grids.items()}
 
@@ -310,7 +310,7 @@ def summarize(args, pids, out_dir):
         print(tests[tests['prespecified']].to_string(index=False))
 
 
-def summarize_pe(args, out_dir):
+def summarize_actual(args, out_dir):
     # Per subject, detector, window and r: best detection with actual rate at most r, else missing.
     src = Path(args.from_dir) if args.from_dir else out_dir
     per = pd.read_csv(src / 'operating_points.csv')
@@ -319,7 +319,7 @@ def summarize_pe(args, out_dir):
     real = per[~per['detector'].str.startswith('Random')]
     rows = []
     for (pid, det, win), g in real.groupby(['pid', 'detector', 'window']):
-        for r in PE_RATES:
+        for r in ACTUAL_RATES:
             ok = g[g['fp_per_min'] <= r + 1e-12].sort_values(['detect_pct', 'fp_per_min'],
                                                              ascending=[False, True])
             row = {'pid': pid, 'detector': det, 'window': win, 'rate': r}
@@ -331,18 +331,18 @@ def summarize_pe(args, out_dir):
                             'random_pct': (rnd.loc[key, 'detect_pct'] if key in rnd.index
                                            else np.nan)})
             rows.append(row)
-    pe = pd.DataFrame(rows)
-    pe.to_csv(out_dir / 'operating_points_pe.csv', index=False)
-    group = (pe.groupby(['detector', 'window', 'rate'])
-               .agg(detect_pct=('detect_pct', 'mean'), random_pct=('random_pct', 'mean'),
-                    fp_per_min=('fp_per_min', 'mean'), lead_med_ms=('lead_med_ms', 'mean'),
-                    n=('detect_pct', 'count'), n_subjects=('pid', 'nunique'))
-               .reset_index())
-    group.to_csv(out_dir / 'operating_points_pe_group.csv', index=False)
+    actual = pd.DataFrame(rows)
+    actual.to_csv(out_dir / 'operating_points_actual.csv', index=False)
+    group = (actual.groupby(['detector', 'window', 'rate'])
+                   .agg(detect_pct=('detect_pct', 'mean'), random_pct=('random_pct', 'mean'),
+                        fp_per_min=('fp_per_min', 'mean'), lead_med_ms=('lead_med_ms', 'mean'),
+                        n=('detect_pct', 'count'), n_subjects=('pid', 'nunique'))
+                   .reset_index())
+    group.to_csv(out_dir / 'operating_points_actual_group.csv', index=False)
 
     # Paired tests on subjects present in both cells.
     tests = []
-    for (win, r), g in pe.groupby(['window', 'rate']):
+    for (win, r), g in actual.groupby(['window', 'rate']):
         x = g.pivot(index='pid', columns='detector', values='detect_pct')
         xr = g.pivot(index='pid', columns='detector', values='random_pct')
         pairs = [(a, b, x[a], x[b]) for a, b in TESTS if a in x and b in x]
@@ -357,7 +357,7 @@ def summarize_pe(args, out_dir):
                           'n_pos': int((d > 0).sum()), 'p': flip_p(d),
                           'prespecified': (win, r) == TEST_AT and (a, b) in TESTS})
     tests = pd.DataFrame(tests)
-    tests.to_csv(out_dir / 'tests_pe.csv', index=False)
+    tests.to_csv(out_dir / 'tests_actual.csv', index=False)
 
     # Nominal against actual false-alarm rate.
     nom = (real.assign(diff=real['fp_per_min'] - real['fp_target'])
@@ -365,7 +365,7 @@ def summarize_pe(args, out_dir):
                .agg(actual_mean=('fp_per_min', 'mean'), actual_median=('fp_per_min', 'median'),
                     diff_mean=('diff', 'mean')).reset_index())
     nom.to_csv(out_dir / 'nominal_vs_actual.csv', index=False)
-    _plot_pe(real, group, out_dir)
+    _plot_actual(real, group, out_dir)
     with pd.option_context('display.width', 250, 'display.max_columns', 30,
                            'display.float_format', '{:.2f}'.format):
         print(group.pivot_table(index=['window', 'rate'], columns='detector',
@@ -410,7 +410,7 @@ def _kueper_markers(path):
     return pd.DataFrame(mk).sort_values('time').reset_index(drop=True)
 
 
-def _plot_pe(real, group, out_dir):
+def _plot_actual(real, group, out_dir):
     dets  = sorted(real['detector'].unique())
     color = {d: f'C{i}' for i, d in enumerate(dets)}
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.8))
@@ -440,7 +440,7 @@ def _plot_pe(real, group, out_dir):
     ax.set_title('Actual rate <= 1 per min (stars: literature windows)')
     axes[0].legend(fontsize=8)
     fig.tight_layout()
-    fig.savefig(out_dir / 'detection_curves_pe.png', dpi=120)
+    fig.savefig(out_dir / 'detection_curves_actual.png', dpi=120)
     plt.close(fig)
 
 

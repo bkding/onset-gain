@@ -10,8 +10,8 @@ from reach_or_cue.online import sign_flip_p
 SD_MAX = 0.5
 
 # Detectors per slope run.
-DETECTORS = {'WAY v3':   ('EMG', 'EEG+EMG', 'EEG'),
-             'WAY v3bk': ('EMG', 'EEG+EMG', 'EEG'),
+DETECTORS = {'WAY audit':   ('EMG', 'EEG+EMG', 'EEG'),
+             'WAY audit_bk': ('EMG', 'EEG+EMG', 'EEG'),
              'Thapa':    ('EOG', 'EEG')}
 
 
@@ -19,8 +19,8 @@ def main():
     parser = argparse.ArgumentParser(description='Identifiability of the two-part slope from '
                                                  'simulated streams, and the slope tests with and '
                                                  'without unidentifiable participants.')
-    parser.add_argument('--way', required=True, help='slope_twopart folder, WAY v3 labels')
-    parser.add_argument('--way-bk', required=True, help='slope_twopart folder, WAY BK labels')
+    parser.add_argument('--way', required=True, help='slope_twopart folder, WAY audit labels')
+    parser.add_argument('--way-bk', required=True, help='slope_twopart folder, WAY audit_bk labels')
     parser.add_argument('--thapa', required=True, help='slope_twopart folder, Thapa')
     parser.add_argument('--kind', choices=('random', 'movement-locked'), default='random',
                         help='simulated stream that defines identifiability')
@@ -28,7 +28,7 @@ def main():
     args = parser.parse_args()
     out, kind = Path(args.out), args.kind
     out.mkdir(parents=True, exist_ok=True)
-    runs = {'WAY v3': args.way, 'WAY v3bk': args.way_bk, 'Thapa': args.thapa}
+    runs = {'WAY audit': args.way, 'WAY audit_bk': args.way_bk, 'Thapa': args.thapa}
     sd_rows, test_rows = [], []
     for label, folder in runs.items():
         folder, dets = Path(folder), DETECTORS[label]

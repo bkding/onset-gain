@@ -12,7 +12,7 @@ SG_ORDER  = 3
 ORIG_THR    = 5.0 # cm/s
 ORIG_BEFORE = 200 # samples before first digit touch
 
-# Version 3 rule.
+# Audit rule.
 V_MIN   = 1.0 # cm/s, WAY paper threshold
 BASE    = 0.5 # s before LED
 BASE_SD = 3.0
@@ -65,7 +65,7 @@ def original_onset(speed, i_touch):
     return p - q[-1]
 
 
-def onset_v3(speed, fs, i_led, i_touch):
+def onset_audit(speed, fs, i_led, i_touch):
     base = speed[max(i_led - int(round(BASE * fs)), 0):i_led]
     thr  = max(V_MIN, base.mean() + BASE_SD * base.std())
     out  = {'threshold': thr, 'base_mean': base.mean(), 'base_sd': base.std(),

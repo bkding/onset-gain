@@ -43,7 +43,8 @@ def main():
     parser.add_argument('--knots', type=int, default=N_KNOTS)
     parser.add_argument('--models', help='comma-separated subset of models')
     parser.add_argument('--no-score', action='store_true', help='window level only')
-    parser.add_argument('--labels', default=None, help='way: v3 or v3bk; thapa: dataset or audit')
+    parser.add_argument('--labels', default=None,
+                        help='way: audit or audit_bk; thapa: dataset or audit')
     parser.add_argument('--ica', help='folder holding cleaner_<pid>_<run>.npz')
     parser.add_argument('--target-fp', type=float, default=TARGET_FP)
     args = parser.parse_args()

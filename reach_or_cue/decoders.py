@@ -32,7 +32,7 @@ SEED        = 0
 INFER_BATCH = 4096
 
 # Inner networks: chronological groups of training runs.
-PF_GROUPS = 3
+INNER_GROUPS = 3
 
 # Threads for the inner C search of xDAWN.
 N_THREADS = int(os.environ.get('SLOT_THREADS', '3'))
@@ -125,12 +125,12 @@ def fit_eegnet(sig, ends, y, units, train, held, step, cfg, strict):
     return s_held, s_blk, info
 
 
-def fit_eegnet_pf(sig, ends, y, units, train, held, step, cfg, strict):
+def fit_eegnet_inner(sig, ends, y, units, train, held, step, cfg, strict):
     # Inner networks only: out-of-sample scores per group, their mean logit on the held-out run.
     import torch
     dev = torch.device('cuda')
     runs = sorted(sig)
-    groups, extra = _pf_groups(y, units, train, r1_blocks=strict)
+    groups, extra = _inner_groups(y, units, train, time_blocks=strict)
     extra = {key.replace('{held}', str(held)): v for key, v in extra.items()}
     held_logits, s_blk, rows = [], {}, []
     for g, (score, fit) in enumerate(groups):
@@ -139,7 +139,7 @@ def fit_eegnet_pf(sig, ends, y, units, train, held, step, cfg, strict):
         if sum((y[r][i] == 1).sum() for r, i in parts) == 0:
             rows.append({'group': g, 'skipped': True})
             continue
-        tr, va = _pf_split(parts, units)
+        tr, va = _inner_split(parts, units)
         stats = np.concatenate([sig[r][ends[r][a]:ends[r][b] + 1]
                                 for r in sorted(fit) for a, b in _segments(fit[r])])
         mean, sd = stats.mean(axis=0), stats.std(axis=0) + 1e-6
@@ -249,24 +249,25 @@ def _strict_xdawn(sig, ends, y, units, train, step, cfg, c, build_xy):
     return out
 
 
-def _pf_groups(y, units, train, r1_blocks=False):
+def _inner_groups(y, units, train, time_blocks=False):
     # Four time blocks of the single training run (Kueper), as in the information gain.
-    if r1_blocks:
+    if time_blocks:
         j = train[0]
         block, gap = block_ids(units[j]['t'])
         groups = [({j: block == b}, {j: (block != b) & ~gap}) for b in range(N_BLOCKS)]
         return groups, {f'gap|{{held}}|{j}': gap}
 
     # Three chronological run groups; with fewer than three runs, three time blocks with gaps.
-    if len(train) >= PF_GROUPS:
-        chunks = [[int(x) for x in c] for c in np.array_split(np.array(sorted(train)), PF_GROUPS)]
+    if len(train) >= INNER_GROUPS:
+        chunks = [[int(x) for x in c]
+                  for c in np.array_split(np.array(sorted(train)), INNER_GROUPS)]
         groups = []
         for c in chunks:
             score = {r: np.ones(len(y[r]), bool) for r in c}
             fit   = {r: np.ones(len(y[r]), bool) for r in train if r not in c}
             groups.append((score, fit))
         return groups, {}
-    n_blocks = PF_GROUPS
+    n_blocks = INNER_GROUPS
     tglob, off = {}, 0.0
     for r in sorted(train):
         t = units[r]['t']
@@ -286,7 +287,7 @@ def _pf_groups(y, units, train, r1_blocks=False):
     return groups, {f'gap|{{held}}|{r}': gap[r] for r in train}
 
 
-def _pf_split(parts, units):
+def _inner_split(parts, units):
     # Validation: the last run of the fitting data, or the last share of a single run.
     if len(parts) >= 2:
         return parts[:-1], parts[-1:]

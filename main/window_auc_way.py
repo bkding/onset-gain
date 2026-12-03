@@ -22,7 +22,8 @@ def main():
     parser.add_argument('--check-only', action='store_true')
     parser.add_argument('--rest', choices=('matched', 'all'), default='matched')
     parser.add_argument('--eeg-region', choices=tuple(EEG_REGIONS), default='central')
-    parser.add_argument('--labels', choices=('v2', 'v3', 'v3x', 'v3bk'), default='v2')
+    parser.add_argument('--labels', choices=('dataset', 'audit', 'audit_strict', 'audit_bk'),
+                        default='dataset')
     parser.add_argument('--ica', help='folder holding fold-wise cleaner_<pid>_<run>.npz')
     args = parser.parse_args()
 
