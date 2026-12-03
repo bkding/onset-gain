@@ -9,7 +9,7 @@ from pyriemann.tangentspace import TangentSpace
 from sklearn.metrics import roc_auc_score
 
 from reach_or_cue.config import WEIGHT_BLOCK
-from reach_or_cue.way import label_times, load_lifts, load_series, select_test_runs
+from reach_or_cue.way import label_times, load_lifts, load_series, split_runs
 from reach_or_cue.evaluation import C_GRID, make_model
 from reach_or_cue.features import causal_filter
 from reach_or_cue.online import sign_flip_p
@@ -46,9 +46,8 @@ def run_participant(pdir, pid, out_dir, labels):
     if (out_dir / f'folds_P{pid}.csv').exists():
         print(f'P{pid}: cached')
         return
-    events    = load_lifts(pdir, pid, labels)
-    test_runs = select_test_runs(events)
-    runs      = sorted(int(r) for r in events['run'].unique() if r not in test_runs)
+    events = load_lifts(pdir, pid, labels)
+    runs, test_runs = split_runs(events)
 
     # Covariances at labeled decision times.
     data = {}
@@ -68,18 +67,19 @@ def run_participant(pdir, pid, out_dir, labels):
         train = [r for r in runs if r != held]
         inner = {c: [] for c in C_GRID}
         for val in train:
-            fit = [r for r in train if r != val]
-            ts  = TangentSpace(metric=METRIC).fit(_stack(data, fit, 'cov'))
-            x_fit, x_val = ts.transform(_stack(data, fit, 'cov')), ts.transform(data[val]['cov'])
+            fit   = [r for r in train if r != val]
+            c_fit = _stack(data, fit, 'cov')
+            ts    = TangentSpace(metric=METRIC).fit(c_fit)
+            x_fit, x_val = ts.transform(c_fit), ts.transform(data[val]['cov'])
             y_fit, y_val = _stack(data, fit, 'label'), data[val]['label']
             for c in C_GRID:
                 model = make_model(c).fit(x_fit, y_fit)
                 inner[c].append(roc_auc_score(y_val, model.predict_proba(x_val)[:, 1]))
         means  = [np.mean(inner[c]) for c in C_GRID]
         c_best = C_GRID[int(np.argmax(means))]
-        ts     = TangentSpace(metric=METRIC).fit(_stack(data, train, 'cov'))
-        model  = make_model(c_best).fit(ts.transform(_stack(data, train, 'cov')),
-                                        _stack(data, train, 'label'))
+        c_tr   = _stack(data, train, 'cov')
+        ts     = TangentSpace(metric=METRIC).fit(c_tr)
+        model  = make_model(c_best).fit(ts.transform(c_tr), _stack(data, train, 'label'))
         score  = model.predict_proba(ts.transform(data[held]['cov']))[:, 1]
         y      = data[held]['label']
         rows.append({'participant': pid, 'held_series': held, 'features': FEATURES,

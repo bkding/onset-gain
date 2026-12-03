@@ -4,15 +4,18 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from reach_or_cue.gain import gain_rows
-from reach_or_cue.slots import auc_or_nan, flip_p
+from reach_or_cue.config import PARTICIPANTS
+from reach_or_cue.decoders import MAX_EPOCHS
+from reach_or_cue.gain import gain_rows, load_scores
+from reach_or_cue.online import flip_p
+from reach_or_cue.slots import C_STAGE2, auc_or_nan
 
 # Decoders and lead slots.
 KEYS  = ('-1.00', '-0.50', '-0.20', '-0.10', '+0.00', '+0.15', '+0.50')
 NAMES = {'xdawn': 'xDAWN', 'eegnet': 'EEGNet'}
 
 # WAY second stage, loose in both: as specified, and with the clipped time model and C = 1.
-WAY_GAIN = {'spec':        ('loose', 1e4),
+WAY_GAIN = {'spec':        ('loose', C_STAGE2),
             'clip, C = 1': ('loose', 1.0)}
 
 
@@ -83,7 +86,7 @@ def main():
             models=('epochs', 'size'), epochs_median=('epochs', 'median'),
             best_epoch_median=('best_epoch', 'median'),
             best_epoch_0_share=('best_epoch', lambda b: float(np.mean(b == 0))),
-            hit_max_epochs=('epochs', lambda e: int((e >= 100).sum())))
+            hit_max_epochs=('epochs', lambda e: int((e >= MAX_EPOCHS).sum())))
         tr.to_csv(out / 'eegnet_training.csv')
 
     gain = way_gain(choice, args.decoders, time_dirs)
@@ -123,14 +126,10 @@ def way_gain(choice, decoders, time_dirs):
         d = Path(decoders.format(dataset='way', decoder=dec, low=low))
         for version, (mode, c2) in WAY_GAIN.items():
             per = []
-            for pid in range(1, 13):
+            for pid in PARTICIPANTS['way']:
                 if not (d / f'oos_{pid}.npz').exists():
                     continue
-                arr = {}
-                for z in (np.load(Path(time_dirs[version]) / f'oos_{pid}.npz'),
-                          np.load(d / f'oos_{pid}.npz')):
-                    for k in z.files:
-                        arr.setdefault(k, z[k])
+                arr  = load_scores([time_dirs[version], d], pid)
                 runs = sorted(int(k.split('|')[1]) for k in arr if k.startswith('t|'))
                 for k in KEYS:
                     if not any(f'{name}|{k}|{r}' in arr for r in runs):

@@ -4,6 +4,9 @@ import scipy.io
 
 from .config import STEP, PRE_ONSET, MIN_RT, WEIGHT_BLOCK
 
+# Default onset labels.
+MAIN_LABELS = 'audit'
+
 # Rest windows.
 WARMUP                  = 10.0 # s, filter warm-up at series start
 REST_AFTER_STOP         = 1.0  # s, all inter-trial rest
@@ -19,13 +22,18 @@ def load_mat(path):
         return mat73.loadmat(path)
 
 
-def load_lifts(pdir, pid, labels='dataset'):
+def lift_table(pdir, pid):
+    # AllLifts matrix, its column index, and each lift's window start on the series clock.
     p     = mat_field(load_mat(pdir / f'P{pid}_AllLifts.mat'), 'P')
     col   = {str(c): i for i, c in enumerate(np.atleast_1d(mat_field(p, 'ColNames')))}
     lifts = np.asarray(mat_field(p, 'AllLifts'), dtype=float)
+    return lifts, col, lifts[:, col['StartTime']] - lifts[:, col['LEDOn']]
+
+
+def load_lifts(pdir, pid, labels='dataset'):
+    lifts, col, t0 = lift_table(pdir, pid)
 
     # Event times on the series clock.
-    t0 = lifts[:, col['StartTime']] - lifts[:, col['LEDOn']]
     events = pd.DataFrame({
         'run':        lifts[:, col['Run']].astype(int),
         'led_on':     t0 + lifts[:, col['LEDOn']],
@@ -48,10 +56,7 @@ def load_lifts(pdir, pid, labels='dataset'):
 
 
 def load_led_off(pdir, pid):
-    p     = mat_field(load_mat(pdir / f'P{pid}_AllLifts.mat'), 'P')
-    col   = {str(c): i for i, c in enumerate(np.atleast_1d(mat_field(p, 'ColNames')))}
-    lifts = np.asarray(mat_field(p, 'AllLifts'), dtype=float)
-    t0    = lifts[:, col['StartTime']] - lifts[:, col['LEDOn']]
+    lifts, col, t0 = lift_table(pdir, pid)
     return pd.DataFrame({'run':     lifts[:, col['Run']].astype(int),
                          'led_on':  t0 + lifts[:, col['LEDOn']],
                          'led_off': t0 + lifts[:, col['LEDOff']]})
@@ -100,6 +105,20 @@ def select_test_runs(events):
     blocks = events.groupby('run')['block'].first()
     return [int(blocks[blocks == WEIGHT_BLOCK].index.max()),
             int(blocks[blocks != WEIGHT_BLOCK].index.max())]
+
+
+def split_runs(events):
+    # Dev series in order, and the two test series.
+    test = select_test_runs(events)
+    return sorted(int(r) for r in events['run'].unique() if r not in test), test
+
+
+def mask_start(events):
+    # Exclusion start: audit hand start, else the earlier of LED on and the dataset hand start.
+    start = events['hand_start']
+    if 'hand_start_dataset' in events:
+        start = start.fillna(np.minimum(events['led_on'], events['hand_start_dataset']))
+    return start
 
 
 def mat_field(obj, name, default=None):

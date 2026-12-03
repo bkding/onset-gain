@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import scipy.signal
 
-from reach_or_cue.way import WARMUP, mat_field, load_lifts, load_mat, load_series, select_test_runs
+from reach_or_cue.way import WARMUP, lift_table, load_lifts, load_series, select_test_runs
 from reach_or_cue.deconvolution import (CHANNELS, EEG_FS, EXCL_SPAN, FIR, KERNEL_BASE, MAIN,
                                         SCORE_FS, SIM_PASS, SIM_R2, center, collinearity, condition,
                                         design, fir_lags, kernels, logit, prepare, shares,
@@ -106,10 +106,10 @@ def fit_participant(pdir, pid, scores_dir, out_dir, labels, split=False, ica=Non
     names_e = [c for group in CHANNELS.values() for c in group]
 
     # Unique held-out variance of each main regressor.
-    rows = []
-    for prep, ys, block, names in ((prep_s, ys_s, blocks['score'], names_s),
-                                   (prep_e, ys_e, blocks['eeg'], names_e)):
-        r2 = shares(prep, ys, block)
+    rows, r2s = [], {}
+    for prep, ys, block, names, tag in ((prep_s, ys_s, blocks['score'], names_s, 'score'),
+                                        (prep_e, ys_e, blocks['eeg'], names_e, 'eeg')):
+        r2 = r2s[tag] = shares(prep, ys, block)
         for j, name in enumerate(names):
             rows.append({'pid': pid, 'signal': name, 'r2_full': r2['full'][j],
                          'd_led': r2['full'][j] - r2['no_led'][j],
@@ -124,7 +124,7 @@ def fit_participant(pdir, pid, scores_dir, out_dir, labels, split=False, ica=Non
                                                  'score'),
                                                 (prep_e, ys_e, blocks['eeg'], names_e, EEG_FS,
                                                  'eeg')):
-            r2 = {**shares(prep, ys, block), **split_shares(prep, ys, block, fs)}
+            r2 = {**r2s[tag], **split_shares(prep, ys, block, fs)}
             for j, name in enumerate(names):
                 split_rows.append(split_row(pid, name, r2, j))
             cond_rows.append({'pid': pid, 'design': tag, **condition(prep)})
@@ -258,12 +258,9 @@ def summarize_split(pids, out_dir):
 
 
 def _events(pdir, pid, labels='dataset'):
-    p     = mat_field(load_mat(pdir / f'P{pid}_AllLifts.mat'), 'P')
-    col   = {str(c): i for i, c in enumerate(np.atleast_1d(mat_field(p, 'ColNames')))}
-    lifts = np.asarray(mat_field(p, 'AllLifts'), dtype=float)
+    lifts, col, t0 = lift_table(pdir, pid)
 
     # Event times on the series clock.
-    t0 = lifts[:, col['StartTime']] - lifts[:, col['LEDOn']]
     ev = pd.DataFrame({'run':        lifts[:, col['Run']].astype(int),
                        'lift':       lifts[:, col['Lift']].astype(int),
                        'led':        t0 + lifts[:, col['LEDOn']],

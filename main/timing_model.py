@@ -5,12 +5,14 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score
 
-from reach_or_cue.cli import participants
+from reach_or_cue.cli import add_dataset_args, participants
 from reach_or_cue.config import MAIN_WINDOW, TARGET_FP
-from reach_or_cue.evaluation import C_GRID
+from reach_or_cue.evaluation import C_GRID, select_c
 from reach_or_cue.ica import load_cleaner
-from reach_or_cue.online import choose_threshold, detect_events, score_events, sign_flip_p
-from reach_or_cue.timing import (LOADERS, MODELS, N_KNOTS, THAPA_RESTS, make_timing_model,
+from reach_or_cue.online import (choose_threshold, detect_events, event_rates, flip_p,
+                                 operating_curve, score_events)
+from reach_or_cue.runs import load_runs
+from reach_or_cue.timing import (MODELS, N_KNOTS, THAPA_RESTS, make_timing_model,
                                  model_builder, oof_scores, train_windows, unit_features,
                                  unit_windows)
 
@@ -25,26 +27,18 @@ REFERENCES = {'way':    {'Cue (LED on)': ('tf_led_on', False)},
                          'Time since tone': ('tf_tone', True)},
               'kueper': {'Time since last movement': ('tf_push', True)}}
 
-# Operating curves.
-CURVE_QUANTILES = 1 - np.logspace(np.log10(2e-5), np.log10(0.6), 90)
-
 
 def main():
     parser = argparse.ArgumentParser(description='Window-level timing model and incremental AUC '
                                                  'of EEG (and EMG) over task timing, with the '
                                                  'timing models also run as pseudo-online '
                                                  'detectors.')
-    parser.add_argument('dataset', choices=('way', 'thapa', 'kueper'))
-    parser.add_argument('data_root')
-    parser.add_argument('--events', help='Thapa events folder or Kueper split.csv')
-    parser.add_argument('--participants')
+    add_dataset_args(parser)
     parser.add_argument('--out', default='timing_out')
     parser.add_argument('--stage', choices=('fit', 'summarize'), default='fit')
     parser.add_argument('--knots', type=int, default=N_KNOTS)
     parser.add_argument('--models', help='comma-separated subset of models')
     parser.add_argument('--no-score', action='store_true', help='window level only')
-    parser.add_argument('--labels', default=None,
-                        help='way: audit or audit_bk; thapa: dataset or audit')
     parser.add_argument('--ica', help='folder holding cleaner_<pid>_<run>.npz')
     parser.add_argument('--target-fp', type=float, default=TARGET_FP)
     args = parser.parse_args()
@@ -57,14 +51,14 @@ def main():
         for pid in pids:
             fit_participant(args, pid, models, out_dir)
     else:
-        summarize(args.dataset, pids, models, out_dir)
+        summarize(args.dataset, pids, out_dir)
 
 
 def fit_participant(args, pid, models, out_dir):
     if (out_dir / f'folds_{pid}.csv').exists():
         print(f'{pid}: cached')
         return
-    units = LOADERS[args.dataset](args, pid)
+    units = load_runs(args.dataset, args.data_root, pid, args.events, args.labels)
     runs  = sorted(units)
     refs  = REFERENCES[args.dataset]
     score = not args.no_score
@@ -87,7 +81,7 @@ def fit_participant(args, pid, models, out_dir):
         c_time = None
         for name in models:
             build = model_builder(args.dataset, name, X[held].columns, args.knots, c_time)
-            c, inner_auc = _select_c(W_tr, build)
+            c, inner_auc = select_c(W_tr, group='grp', build=build)
             if name == 'Time':
                 c_time = c
             model = build(c).fit(W_tr, W_tr['label'])
@@ -110,7 +104,7 @@ def fit_participant(args, pid, models, out_dir):
             for name, (col, fitted) in refs.items():
                 if fitted:
                     build = lambda c, col=col: make_timing_model(c, (), (col,))
-                    c, inner_auc = _select_c(W_tr, build)
+                    c, inner_auc = select_c(W_tr, group='grp', build=build)
                     s = build(c).fit(W_tr, W_tr['label']).predict_proba(W_va)[:, 1]
                 else:
                     c, inner_auc, s = np.nan, np.nan, W_va[col].to_numpy()
@@ -132,7 +126,7 @@ def fit_participant(args, pid, models, out_dir):
     print(f'{pid}: done, test runs untouched', flush=True)
 
 
-def summarize(dataset, pids, models, out_dir):
+def summarize(dataset, pids, out_dir):
     folds = pd.concat([pd.read_csv(out_dir / f'folds_{p}.csv') for p in pids], ignore_index=True)
     folds.to_csv(out_dir / 'folds.csv', index=False)
     subj = folds.groupby(['pid', 'model'])['auc'].mean().unstack('model')
@@ -168,8 +162,8 @@ def summarize(dataset, pids, models, out_dir):
     # Event level.
     per_sub = None
     if all((out_dir / f'events_{p}.csv').exists() for p in pids):
-        per_sub = _operating_points(pd.concat([pd.read_csv(out_dir / f'events_{p}.csv')
-                                               for p in pids], ignore_index=True))
+        per_sub = event_rates(pd.concat([pd.read_csv(out_dir / f'events_{p}.csv') for p in pids],
+                                        ignore_index=True), ['pid', 'detector', 'window'])
         per_sub.to_csv(out_dir / 'operating_points.csv', index=False)
         group = per_sub.groupby(['window', 'detector'])[['detect_pct', 'lead_med_ms',
                                                         'fp_per_min']].agg(['mean', 'min', 'max'])
@@ -211,21 +205,6 @@ def summarize(dataset, pids, models, out_dir):
             print(thr.groupby('model')[['train_fp_min', 'train_detect']].mean().to_string())
 
 
-def _select_c(W, build):
-    scores = []
-    for c in C_GRID:
-        aucs = []
-        for g in sorted(W['grp'].unique()):
-            fit, val = W[W['grp'] != g], W[W['grp'] == g]
-            if val['label'].nunique() < 2 or fit['label'].nunique() < 2:
-                continue
-            m = build(c).fit(fit, fit['label'])
-            aucs.append(roc_auc_score(val['label'], m.predict_proba(val)[:, 1]))
-        scores.append(np.mean(aucs) if aucs else np.nan)
-    k = int(np.nanargmax(scores))
-    return C_GRID[k], float(scores[k])
-
-
 def _thapa_rests(units, X, held, train_runs, pid):
     # Cue state and time since the start tone as single features under each rest.
     rows = []
@@ -235,7 +214,7 @@ def _thapa_rests(units, X, held, train_runs, pid):
         if W_va['label'].nunique() < 2 or W_tr['label'].nunique() < 2:
             continue
         build = lambda c: make_timing_model(c, (), ('tf_tone',))
-        c, _  = _select_c(W_tr, build)
+        c, _  = select_c(W_tr, group='grp', build=build)
         s     = build(c).fit(W_tr, W_tr['label']).predict_proba(W_va)[:, 1]
         rows.append({'pid': pid, 'held': held, 'rest': rest, 'model': 'Time since tone',
                      'auc': roc_auc_score(W_va['label'], s), 'c_chosen': c})
@@ -265,47 +244,18 @@ def _evaluate(dataset, pid, units, arrays, thr, models, out_dir):
         held = [r for r in runs if f'{name}|{r}' in arrays]
         if not held:
             continue
-        allscores = np.concatenate([arrays[f'{name}|{r}'] for r in held])
-        for th in np.unique(np.quantile(allscores, CURVE_QUANTILES))[::-1]:
-            res = [score_events(detect_events(units[r]['t'], arrays[f'{name}|{r}'], th),
-                                units[r]['preps'][MAIN_WINDOW]) for r in held]
-            n_hit, n_tr = sum(x['n_hit'] for x in res), sum(x['n_trials'] for x in res)
-            n_fp, free  = sum(x['n_fp'] for x in res), sum(x['free_min'] for x in res)
-            curve_rows.append({'pid': pid, 'model': name, 'threshold': th,
-                               'detect_pct': 100 * n_hit / max(n_tr, 1), 'fp_per_min': n_fp / free})
+        curve = operating_curve({r: units[r]['t'] for r in held},
+                                {r: arrays[f'{name}|{r}'] for r in held},
+                                {r: units[r]['preps'][MAIN_WINDOW] for r in held})
+        curve_rows += [{'pid': pid, 'model': name, **row} for row in curve]
     pd.DataFrame(ev_rows).to_csv(out_dir / f'events_{pid}.csv', index=False)
     pd.DataFrame(curve_rows).to_csv(out_dir / f'curves_{pid}.csv', index=False)
-
-
-def _operating_points(ev):
-    ev['leads'] = ev['leads'].fillna('')
-    agg = (ev.groupby(['pid', 'detector', 'window'])
-             .agg(n_trials=('n_trials', 'sum'), n_hit=('n_hit', 'sum'), n_fp=('n_fp', 'sum'),
-                  free_min=('free_min', 'sum'), n_motion=('n_motion', 'sum'),
-                  leads=('leads', lambda s: ';'.join(x for x in s if x)))
-             .reset_index())
-    agg['lead_med_ms'] = agg['leads'].map(
-        lambda s: 1000 * np.median(np.array(s.split(';'), float)) if s else np.nan)
-    agg['detect_pct']       = 100 * agg['n_hit'] / agg['n_trials']
-    agg['fp_per_min']       = agg['n_fp'] / agg['free_min']
-    agg['motion_per_trial'] = agg['n_motion'] / agg['n_trials']
-    return agg.drop(columns='leads')
 
 
 def _test(d, label):
     d = d.dropna().to_numpy()
     return {'test': label, 'n': len(d), 'mean': d.mean() if len(d) else np.nan,
-            'n_above': int((d > 0).sum()), 'p_two_sided': _flip_p(d)}
-
-
-def _flip_p(d, n=200000, seed=0):
-    if len(d) == 0:
-        return np.nan
-    if len(d) <= 16:
-        return sign_flip_p(d)
-    rng   = np.random.default_rng(seed)
-    signs = rng.choice((-1, 1), size=(n, len(d)))
-    return float(np.mean(np.abs((signs * d).mean(axis=1)) >= abs(d.mean()) - 1e-12))
+            'n_above': int((d > 0).sum()), 'p_two_sided': flip_p(d)}
 
 
 if __name__ == '__main__':

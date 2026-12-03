@@ -11,12 +11,8 @@ import pandas as pd
 import scipy.io
 from scipy.stats import spearmanr
 
-from reach_or_cue.way import load_lifts, load_series, select_test_runs
-
-# Gao 2026 valid interval.
-CUE_GUARD = 0.1 # s, earliest valid response after LED
-PRE_HS    = 0.2 # s, interval start before hand start
-POST_HS   = 0.1 # s, interval end after hand start
+from reach_or_cue.config import G_CUE_GUARD, WINDOW_G
+from reach_or_cue.way import load_lifts, load_series, split_runs
 
 # Timer delay grid.
 D_MIN  = 0.1   # s
@@ -24,9 +20,7 @@ D_MAX  = 1.5   # s
 D_STEP = 0.005 # s
 
 # Gao 2026 within-subject group means, nominal 1 FP/min.
-GAO_GROUP  = {'ordinary': (86.52, 65.36), 'event': (86.38, 81.70)} # detect %, median lead ms
-GAO_FP_MIN = (1.334, 1.387)                                       # FP/min
-GAO_LEAD   = 0.0817                                               # s, event-guided median lead
+GAO_LEAD = 0.0817 # s, event-guided median lead
 
 # Gao 2026 Table 3, nominal 1 FP/min: detect %, median lead ms, FP/min.
 GAO_SUBJECT = {
@@ -70,15 +64,14 @@ def run_participant(pdir, zpath, pid, out_dir):
     if (out_dir / f'trials_P{pid}.csv').exists():
         print(f'P{pid}: cached')
         return
-    events    = load_lifts(pdir, pid)
-    test_runs = select_test_runs(events)
-    dev       = events[~events['run'].isin(test_runs)].copy()
-    dev_runs  = sorted(int(r) for r in dev['run'].unique())
+    events = load_lifts(pdir, pid)
+    dev_runs, test_runs = split_runs(events)
+    dev = events[~events['run'].isin(test_runs)].copy()
     print(f'P{pid}: test series {test_runs}, dev series {dev_runs}', flush=True)
 
     # Valid intervals.
-    dev['v_start'] = np.maximum(dev['led_on'] + CUE_GUARD, dev['hand_start'] - PRE_HS)
-    dev['v_end']   = dev['hand_start'] + POST_HS
+    dev['v_start'] = np.maximum(dev['led_on'] + G_CUE_GUARD, dev['hand_start'] - WINDOW_G[0])
+    dev['v_end']   = dev['hand_start'] + WINDOW_G[1]
     dev['scored']  = dev['hand_start'].notna()
 
     # Background minutes.

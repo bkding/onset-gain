@@ -3,8 +3,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .cli import score_clip
-from .slots import (C_STAGE2, LABELS, auc_or_nan, base_log_lik, clip_counts, log_lik, stage2_fit,
+from .slots import (C_STAGE2, auc_or_nan, base_log_lik, clip_counts, log_lik, stage2_fit,
                     stage2_logp)
 
 # Comparisons: name -> (base inputs, added inputs).
@@ -20,7 +19,6 @@ COMPARISONS = {'Time|-':         ((), ('Time',)),
 
 # Second stage: main mode per dataset; strict values are kept everywhere as a leak check.
 MAIN_MODE = {'way': 'loose', 'thapa': 'loose', 'kueper': 'strict'}
-STRICT    = {ds: (tuple(LABELS), None) for ds in MAIN_MODE}
 
 # Held-out values outside the second-stage training range, with --score-clip only.
 CLIP_COLS = ('pid', 'key', 'comparison', 'mode', 'held', 'stage', 'column', 'n', 'n_low', 'n_high',
@@ -31,19 +29,12 @@ def gain_subject(args, pid, out_dir, force=False):
     path = out_dir / f'gain_{pid}.csv'
     if path.exists() and not force:
         return
-    src = [np.load(out_dir / f'oos_{pid}.npz')]
-    if args.timing_from:
-        src.append(np.load(Path(args.timing_from) / f'oos_{pid}.npz'))
-    if args.scores:
-        src += [np.load(Path(d) / f'oos_{pid}.npz') for d in args.scores.split(',')]
-    arr = {}
-    for z in src:
-        for key in z.files:
-            arr.setdefault(key, z[key])
+    more = args.scores.split(',') if args.scores else []
+    arr  = load_scores([out_dir] + ([args.timing_from] if args.timing_from else []) + more, pid)
     runs = sorted({int(k.split('|')[1]) for k in arr if k.startswith('t|')})
     keys = sorted({k.split('|')[1] for k in arr if k.startswith('lab|')})
     rows, cal_rows = [], []
-    clip = [] if score_clip(args) else None
+    clip = [] if args.score_clip else None
     for k in keys:
         for name, (base, added) in COMPARISONS.items():
             models = base + added
@@ -55,7 +46,7 @@ def gain_subject(args, pid, out_dir, force=False):
                     continue
                 calib = {} if name == 'Time|-' and mode == main_mode(args) else None
                 rows += gain_rows(arr, runs, k, name, base, added, mode, pid, calib,
-                                  getattr(args, 'stage2_c', C_STAGE2), clip)
+                                  args.stage2_c, clip)
                 if calib:
                     cal_rows.append(pd.DataFrame({'pid': pid, 'key': k, 'p': calib['p'],
                                                   'y': calib['y']}))
@@ -140,7 +131,20 @@ def stage2_train(arr, runs, held, k, models, mode):
 
 
 def main_mode(args):
-    return getattr(args, 'main_mode', None) or MAIN_MODE[args.dataset]
+    return args.main_mode or MAIN_MODE[args.dataset]
+
+
+def load_scores(dirs, pid):
+    # Arrays of several fit folders: the first folder's value per key, gap masks joined.
+    arr = {}
+    for d in dirs:
+        z = np.load(Path(d) / f'oos_{pid}.npz')
+        for key in z.files:
+            if key.startswith('gap|') and key in arr:
+                arr[key] = arr[key] | z[key]
+            else:
+                arr.setdefault(key, z[key])
+    return arr
 
 
 def _clip_rows(info, stage, fit, Z, models):

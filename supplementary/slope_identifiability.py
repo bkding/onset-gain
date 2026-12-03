@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from reach_or_cue.online import sign_flip_p
+from reach_or_cue.online import flip_p
 
 # Rule: part-2 slope SD across simulated streams above this.
 SD_MAX = 0.5
@@ -55,7 +55,7 @@ def main():
                                       'null': null, 'n': len(v),
                                       'mean': v.mean() if len(v) else np.nan,
                                       'n_above': int((d > 0).sum()),
-                                      'p_two_sided': _flip(d),
+                                      'p_two_sided': flip_p(d),
                                       'excluded': ';'.join(str(p) for p in g.index
                                                            if p not in list(keep))})
     sds   = pd.concat(sd_rows, ignore_index=True)
@@ -66,16 +66,6 @@ def main():
                            'display.float_format', '{:.3f}'.format):
         print(sds.to_string(index=False))
         print(tests.to_string(index=False))
-
-
-def _flip(d, n=200000, seed=0):
-    if len(d) == 0:
-        return np.nan
-    if len(d) <= 16:
-        return sign_flip_p(d)
-    rng   = np.random.default_rng(seed)
-    signs = rng.choice((-1, 1), size=(n, len(d)))
-    return float(np.mean(np.abs((signs * d).mean(axis=1)) >= abs(d.mean()) - 1e-12))
 
 
 if __name__ == '__main__':

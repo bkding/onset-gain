@@ -17,7 +17,7 @@ def epoch_mean(x, fs, onsets):
     t_rel  = np.arange(QC_WINDOW[0], QC_WINDOW[1], 1.0 / FS_QC)
     epochs = [sample_at(x, fs, onset + t_rel) for onset in onsets
               if onset + QC_WINDOW[0] >= 0 and (onset + QC_WINDOW[1]) * fs < len(x)]
-    return t_rel, np.nanmean(np.stack(epochs), axis=0) if epochs else None
+    return np.nanmean(np.stack(epochs), axis=0) if epochs else None
 
 
 def hand_speed(kin):

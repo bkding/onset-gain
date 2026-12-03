@@ -4,7 +4,6 @@ import sys
 import tempfile
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import mne
@@ -17,10 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'main'))
 
 import information_gain  # noqa: E402
-from reach_or_cue import decoders, slots, thapa  # noqa: E402
+from reach_or_cue import decoders, thapa, way  # noqa: E402
 from reach_or_cue.evaluation import make_model  # noqa: E402
-from reach_or_cue.features import F_MRCP, causal_filter, eeg_features, sample_at  # noqa: E402
+from reach_or_cue.features import F_MRCP, eeg_features, sample_at  # noqa: E402
 from reach_or_cue.ica import clean, load_cleaner  # noqa: E402
+from reach_or_cue.runs import load_runs  # noqa: E402
 from reach_or_cue.slots import LABELS, slot_labels  # noqa: E402
 
 # Replacement after t0.
@@ -145,7 +145,7 @@ def _outputs(ds, case, unit, held, fixed):
     # Outputs compared: (item, part) -> (array, 'sample' or 'grid').
     out = {}
     cleaner = load_cleaner(case['ica'], case['pid'], held)
-    eeg_c = clean(unit['eeg'], cleaner)
+    eeg_c = clean(unit['eeg'], cleaner, unit['eog'])
     sos = scipy.signal.butter(2, F_MRCP, btype='bandpass', fs=eeg_c['fs'], output='sos')
     out[CONTROL] = (sample_at(scipy.signal.sosfiltfilt(sos, eeg_c['sig'], axis=0), eeg_c['fs'],
                               unit['t']), 'grid')
@@ -188,18 +188,12 @@ def _outputs(ds, case, unit, held, fixed):
 
 def _decoder_signal(ds, case, unit, held, name):
     cfg  = decoders.DECODERS[name]
-    eeg  = unit['eeg']
-    fs   = eeg['fs']
+    fs   = unit['eeg']['fs']
     low  = 0.05 if name == 'xdawn' else EEGNET_LOW[ds]
-    sos_bp = scipy.signal.butter(decoders.BP_ORDER, (low, cfg['hi']), btype='bandpass', fs=fs,
-                                 output='sos')
-    sos_aa = scipy.signal.butter(decoders.AA_ORDER, cfg['aa'], btype='lowpass', fs=fs, output='sos')
-    cl = load_cleaner(case['ica'], case['pid'], held)
-    x  = eeg['sig'] - eeg['sig'].mean(axis=1, keepdims=True) if cl['car'] else eeg['sig']
-    filt = causal_filter(sos_aa, causal_filter(sos_bp, x)).astype(np.float32)
-    sig  = filt @ cl['A'].astype(np.float32).T
-    ends = np.floor(unit['t'] * fs + 1e-9).astype(int)
-    step = int(round(fs / cfg['fs']))
+    cl   = load_cleaner(case['ica'], case['pid'], held)
+    sig  = decoders.unmix(decoders.decoder_input(unit['eeg'], low, cfg, cl['car']), cl)
+    ends = decoders.window_ends(unit['t'], fs)
+    step = decoders.decimation(fs, cfg)
     assert ends.min() - step * (cfg['n'] - 1) >= 0, 'window reaches before the run start'
     return sig, ends
 
@@ -223,8 +217,8 @@ def _fit_models(ds, case, units, held):
     fixed = {}
 
     cleaner = load_cleaner(case['ica'], case['pid'], held)
-    X = {r: eeg_features(clean(units[r]['eeg'], cleaner), units[r]['t'], band=F_MRCP,
-                         causal=True).to_numpy()
+    X = {r: eeg_features(clean(units[r]['eeg'], cleaner, units[r]['eog']), units[r]['t'],
+                         band=F_MRCP, causal=True).to_numpy()
          for r in train}
     fixed['eeg'] = make_model(c_lin.get('EEG', 1.0)).fit(
         *information_gain._stack(X, y, train, units))
@@ -237,8 +231,8 @@ def _fit_models(ds, case, units, held):
         *information_gain._stack(X, y, train, units))
 
     for name in ('xdawn', 'eegnet'):
-        cfg = decoders.DECODERS[name]
-        fixed[f'step_{name}'] = int(round(units[held]['eeg']['fs'] / cfg['fs']))
+        fixed[f'step_{name}'] = decoders.decimation(units[held]['eeg']['fs'],
+                                                    decoders.DECODERS[name])
     fixed.update(_fit_eegnet(ds, case, units, held, train, y))
     return fixed
 
@@ -250,21 +244,14 @@ def _fit_eegnet(ds, case, units, held, train, y):
     for r in sorted(units):
         sig[r], ends[r] = _decoder_signal(ds, case, units[r], held, 'eegnet')
     stats = np.concatenate([sig[r][ends[r][0]:ends[r][-1] + 1] for r in train])
-    mean, sd = stats.mean(axis=0), stats.std(axis=0) + 1e-6
-    runs = sorted(units)
-    off, o = {}, 0
-    for r in runs:
-        off[r] = o
-        o += len(sig[r])
+    mean, sd = decoders._moments(stats)
     dev = torch.device('cuda')
-    big = torch.from_numpy(np.concatenate([(sig[r] - mean) / sd for r in runs])
-                           .astype(np.float32)).to(dev)
-    gi  = {r: ends[r] + off[r] for r in runs}
+    big, gi = decoders._stacked(sig, ends, mean, sd, dev)
     if len(train) >= 2:
         tr, va = decoders._labeled(y, train[:-1]), decoders._labeled(y, train[-1:])
     else:
         tr, va = decoders._split_last(y, units, train[0], None)
-    step = int(round(units[held]['eeg']['fs'] / cfg['fs']))
+    step = decoders.decimation(units[held]['eeg']['fs'], cfg)
     model, info = decoders._train_eegnet(big, gi, y, tr, va, step, cfg, dev)
     print(f'  EEGNet trained: {info}', flush=True)
     del big
@@ -291,12 +278,9 @@ def _c_values(ds, case, held):
 
 
 def _load(ds, case, only=None):
-    args = SimpleNamespace(data_root=str(ROOT / case['data_root']), labels=case['labels'],
-                           events=str(ROOT / case['events']) if case['events'] else None,
-                           causal_sample=True)
-    if 'events_path' in case:
-        args.events = case['events_path']
-    units = slots.LOADERS[ds](args, case['pid'])
+    events = str(ROOT / case['events']) if case['events'] else None
+    units  = load_runs(ds, ROOT / case['data_root'], case['pid'],
+                       case.get('events_path', events), case['labels'], causal=True)
     if only is not None:
         units = {only: units[only]}
     return units
@@ -324,14 +308,13 @@ def _perturbed(ds, case, held, t0, mode):
         tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         pcase = dict(case)
         if ds == 'way':
-            stack.enter_context(mock.patch.object(slots, 'load_series',
-                                                  _way_series(slots.load_series, held, t0)))
+            stack.enter_context(mock.patch.object(way, 'load_series',
+                                                  _way_series(way.load_series, held, t0)))
             stack.enter_context(mock.patch.object(
-                slots, 'load_lifts', _way_events(slots.load_lifts, held, t0, mode,
-                                                 WAY_LIFT_COLS)))
+                way, 'load_lifts', _way_events(way.load_lifts, held, t0, mode, WAY_LIFT_COLS)))
             stack.enter_context(mock.patch.object(
-                slots, 'load_led_off', _way_events(slots.load_led_off, held, t0, mode,
-                                                   WAY_LED_COLS)))
+                way, 'load_led_off', _way_events(way.load_led_off, held, t0, mode,
+                                                 WAY_LED_COLS)))
         elif ds == 'thapa':
             ses, run = case['run']
             ev = pd.read_csv(Path(ROOT / case['events']) / f'events_sub{case["pid"]:02d}.csv')

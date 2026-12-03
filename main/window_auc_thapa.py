@@ -8,12 +8,12 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score
 
-from reach_or_cue.config import BLOCK_GAP, N_BLOCKS
-from reach_or_cue.evaluation import C_GRID, make_model
+from reach_or_cue.config import PARTICIPANTS, STEP
+from reach_or_cue.evaluation import C_GRID, block_ids, make_model, select_c
 from reach_or_cue.features import eeg_features
-from reach_or_cue.online import sign_flip_p
+from reach_or_cue.online import flip_p
 from reach_or_cue.ica import clean, load_cleaner
-from reach_or_cue.thapa import audit_labels, cue_state, eog_features, label_times, load_run
+from reach_or_cue.thapa import cue_state, eog_features, label_times, load_run, read_events
 
 # Rest definitions and detectors.
 RESTS    = ('pre', 'post', 'all')
@@ -29,7 +29,7 @@ def main():
                                                  'cue-only AUC under three rest definitions.')
     parser.add_argument('data_root', help='extracted BIDS folder')
     parser.add_argument('events_dir', help='folder holding events_sub##.csv from onsets_thapa.py')
-    parser.add_argument('--subjects', default=','.join(str(s) for s in range(1, 24)))
+    parser.add_argument('--subjects', default=','.join(str(s) for s in PARTICIPANTS['thapa']))
     parser.add_argument('--out', default='thapa_baseline_out')
     parser.add_argument('--stage', choices=('fit', 'summarize'), default='fit')
     parser.add_argument('--exclude-manual', action='store_true',
@@ -54,9 +54,7 @@ def fit_subject(root, events_dir, sub, out_dir, exclude_manual, labels='dataset'
     if (out_dir / f'folds_sub{sub:02d}.csv').exists():
         print(f'sub-{sub:02d}: cached')
         return
-    ev_all = pd.read_csv(events_dir / f'events_sub{sub:02d}.csv')
-    if labels == 'audit':
-        ev_all = audit_labels(ev_all)
+    ev_all  = read_events(events_dir, sub, labels)
     windows = {rest: [] for rest in RESTS}
     raw     = {}
     for (ses, run), ev in ev_all.groupby(['ses', 'run']):
@@ -81,7 +79,7 @@ def fit_subject(root, events_dir, sub, out_dir, exclude_manual, labels='dataset'
         w = pd.concat(windows[rest], ignore_index=True)
         counts.append({'sub': sub, 'rest': rest, 'n_pos': int(w['label'].sum()),
                        'n_rest': int((w['label'] == 0).sum()),
-                       'rest_min': (w['label'] == 0).sum() * 0.05 / 60})
+                       'rest_min': (w['label'] == 0).sum() * STEP / 60})
         if ica is None:
             rows += _cross_validate(sub, rest, w)
             continue
@@ -121,12 +119,12 @@ def summarize(subs, out_dir, coupling):
             d = (s[a] - s[b]).dropna().to_numpy()
             tests.append({'rest': rest, 'comparison': f'{a} - {b}', 'n': len(d),
                           'mean_diff': d.mean(), 'n_positive': int((d > 0).sum()),
-                          'p_two_sided': sign_flip_p(d) if len(d) <= 20 else _flip_mc(d)})
+                          'p_two_sided': flip_p(d, exact=20)})
         for f in [f for f in ('EEG', 'EOG') if f in s]:
             d = (s[f] - 0.5).dropna().to_numpy()
             tests.append({'rest': rest, 'comparison': f'{f} - 0.5', 'n': len(d),
                           'mean_diff': d.mean(), 'n_positive': int((d > 0).sum()),
-                          'p_two_sided': sign_flip_p(d) if len(d) <= 20 else _flip_mc(d)})
+                          'p_two_sided': flip_p(d, exact=20)})
     tests = pd.DataFrame(tests)
     tests.to_csv(out_dir / 'paired_tests.csv', index=False)
     inner = folds.groupby(['rest', 'features'])[['auc', 'inner_auc']].mean()
@@ -159,7 +157,7 @@ def _cross_validate(sub, rest, w, held_only=None, features=FEATURES):
                  'inner': 'runs' if inner is train else 'blocks'}
         for name, prefix in features.items():
             cols = [c for c in w.columns if c.startswith(prefix)]
-            c, inner_auc = _select_c(inner, cols)
+            c, inner_auc = select_c(inner, cols)
             model = make_model(c).fit(train[cols], train['label'])
             auc   = roc_auc_score(val['label'], model.predict_proba(val[cols])[:, 1])
             rows.append({**base, 'features': name, 'auc': auc, 'c_chosen': c,
@@ -169,34 +167,10 @@ def _cross_validate(sub, rest, w, held_only=None, features=FEATURES):
     return rows
 
 
-def _select_c(train, cols):
-    scores = []
-    for c in C_GRID:
-        aucs = []
-        for held in sorted(train['run'].unique()):
-            fit, val = train[train['run'] != held], train[train['run'] == held]
-            if val['label'].nunique() < 2 or fit['label'].nunique() < 2:
-                continue
-            model = make_model(c).fit(fit[cols], fit['label'])
-            aucs.append(roc_auc_score(val['label'], model.predict_proba(val[cols])[:, 1]))
-        scores.append(np.mean(aucs) if aucs else np.nan)
-    k = int(np.nanargmax(scores))
-    return C_GRID[k], float(scores[k])
-
-
 def _blocks(train):
     # Contiguous time blocks of the single training run, with gaps dropped.
-    t     = train['t'].to_numpy()
-    edges = np.linspace(t.min(), t.max() + 1e-9, N_BLOCKS + 1)
-    block = np.clip(np.searchsorted(edges, t, side='right') - 1, 0, N_BLOCKS - 1)
-    near  = np.min(np.abs(t[:, None] - edges[None, 1:-1]), axis=1) < BLOCK_GAP / 2
+    block, near = block_ids(train['t'].to_numpy())
     return train.assign(run=block)[~near]
-
-
-def _flip_mc(d, n=200000, seed=0):
-    rng   = np.random.default_rng(seed)
-    signs = rng.choice((-1, 1), size=(n, len(d)))
-    return float(np.mean(np.abs((signs * d).mean(axis=1)) >= abs(d.mean()) - 1e-12))
 
 
 def _plot(subject, out_dir, coupling):

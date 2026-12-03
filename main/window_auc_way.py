@@ -46,7 +46,7 @@ def run_participant(pdir, pid, out_dir, check_only, rest_mode, region, labels, i
     runs      = sorted(int(r) for r in events['run'].unique())
     test_runs = select_test_runs(events)
     windows, shapes, raw_eeg = [], {}, []
-    rest_min = {'dev': 0.0, 'test': 0.0, 'dev_weight': 0.0, 'dev_long': 0.0}
+    rest_min = {'dev': 0.0, 'dev_weight': 0.0, 'dev_long': 0.0}
     qc       = {'emg': [], 'mrcp': [], 'speed': {}, 'led_rel': []}
 
     for run in runs:
@@ -65,27 +65,22 @@ def run_participant(pdir, pid, out_dir, check_only, rest_mode, region, labels, i
 
         # Labels and rest minutes.
         t_dec, label = label_times(min(dur_eeg, dur_emg), ev, rest_mode)
-        split = 'test' if run in test_runs else 'dev'
         block = int(ev['block'].iloc[0])
-        rest_min[split] += np.sum(label == 0) * STEP / 60
-        if split == 'dev':
-            rest_min['dev_weight' if block == WEIGHT_BLOCK else 'dev_long'] += (
-                np.sum(label == 0) * STEP / 60)
+        rest  = np.sum(label == 0) * STEP / 60
+        rest_min['dev'] += rest
+        rest_min['dev_weight' if block == WEIGHT_BLOCK else 'dev_long'] += rest
 
-        # QC epochs around hand start, dev series only.
-        if split == 'dev':
-            onsets = ev['hand_start'].dropna().to_numpy()
-            _, emg_avg = epoch_mean(np.log(emg_envelope(emg['sig'], emg['fs'])), emg['fs'],
-                                    onsets)
-            mrcp, mrcp_names, _ = eeg_mrcp(eeg['sig'], eeg['fs'], eeg['names'])
-            _, mrcp_avg = epoch_mean(mrcp, eeg['fs'], onsets)
-            qc['emg'].append(emg_avg)
-            qc['mrcp'].append(mrcp_avg)
-            qc['led_rel'].extend((ev['led_on'] - ev['hand_start']).dropna())
-            if 'kin' in series:
-                for name, speed in hand_speed(series['kin']).items():
-                    _, speed_avg = epoch_mean(speed[:, None], series['kin']['fs'], onsets)
-                    qc['speed'].setdefault(name, []).append(speed_avg)
+        # QC epochs around hand start.
+        onsets = ev['hand_start'].dropna().to_numpy()
+        emg_avg = epoch_mean(np.log(emg_envelope(emg['sig'], emg['fs'])), emg['fs'], onsets)
+        mrcp, mrcp_names, _ = eeg_mrcp(eeg['sig'], eeg['fs'], eeg['names'])
+        qc['emg'].append(emg_avg)
+        qc['mrcp'].append(epoch_mean(mrcp, eeg['fs'], onsets))
+        qc['led_rel'].extend((ev['led_on'] - ev['hand_start']).dropna())
+        if 'kin' in series:
+            for name, speed in hand_speed(series['kin']).items():
+                qc['speed'].setdefault(name, []).append(
+                    epoch_mean(speed[:, None], series['kin']['fs'], onsets))
 
         # Features at labeled decision times; EEG per fold when cleaned.
         if not check_only:
@@ -97,7 +92,6 @@ def run_participant(pdir, pid, out_dir, check_only, rest_mode, region, labels, i
             feats['label'] = label[label >= 0]
             feats['run']   = run
             feats['block'] = block
-            feats['split'] = split
             windows.append(feats)
         emg_names = emg['names']
 
@@ -127,7 +121,7 @@ def summarize(pid, events, shapes, rest_min, test_runs):
     print(f'  false starts (RT < {MIN_RT} s) excluded: {int(np.sum(rt < MIN_RT))}')
     print(f'  test series {test_runs}')
     print(f'  rest: dev {rest_min["dev"]:.1f} min (weight {rest_min["dev_weight"]:.1f}, '
-          f'surface/mixed {rest_min["dev_long"]:.1f}), test {rest_min["test"]:.1f} min')
+          f'surface/mixed {rest_min["dev_long"]:.1f})')
     for run, desc in shapes.items():
         print(f'  S{run}: {desc}')
 

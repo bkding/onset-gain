@@ -1,19 +1,19 @@
 import argparse
-from argparse import Namespace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import scipy.signal
 
+from reach_or_cue.config import PARTICIPANTS
+from reach_or_cue.deconvolution import AMP_SPAN
 from reach_or_cue.features import F_MRCP, causal_filter
 from reach_or_cue.ica import clean, load_cleaner
 from reach_or_cue.inject import centered_weights, template_weights, waveform
-from reach_or_cue.slots import LOADERS
+from reach_or_cue.runs import load_runs
 
 # Kernel measures, same for injected and measured kernels.
 KERNEL   = (-1.5, 1.0)   # s, window for the peak
-AMP_SPAN = (-0.2, 0.15)  # s, mean amplitude
 BASES    = {'kernel_first_0.25s': (-1.5, -1.25), 'pre_-2.0_-1.5': (-2.0, -1.5)}
 CHANNEL  = 'Cz'
 
@@ -34,32 +34,32 @@ def main():
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    roots = {'thapa':  (args.thapa_data, args.thapa_events, args.thapa_ica, range(1, 24)),
+    roots = {'thapa':  (args.thapa_data, args.thapa_events, args.thapa_ica, PARTICIPANTS['thapa']),
              'kueper': (args.kueper_data, args.kueper_events, args.kueper_ica, None)}
     rows, wrows = [], []
     for ds, (root, ev, ica, pids) in roots.items():
         if pids is None:
             pids = sorted(pd.read_csv(ev)['participant'].unique())
         for pid in pids:
-            units = LOADERS[ds](Namespace(data_root=root, events=ev, labels=None), pid)
+            units = load_runs(ds, root, pid, ev)
             for r, u in sorted(units.items()):
                 eeg, ons = u['eeg'], u['t_onsets']
                 cl  = load_cleaner(ica, pid, r)
                 fs  = eeg['fs']
                 k   = [n.lower() for n in eeg['names']].index(CHANNEL.lower())
                 sos = scipy.signal.butter(2, F_MRCP, btype='bandpass', fs=fs, output='sos')
+                wc  = centered_weights(eeg['names'])
                 if not wrows or wrows[-1]['dataset'] != ds:
                     w, d, sigma = template_weights(eeg['names'])
-                    wc = centered_weights(eeg['names'])
                     wrows += [{'dataset': ds, 'channel': n, 'dist_rad': dd, 'w': ww,
                                'w_centered': cc, 'sigma_rad': sigma}
                               for n, dd, ww, cc in zip(eeg['names'], d, w, wc)]
 
                 # Injected kernel for A = 1 uV: template alone through cleaning and the MRCP filter.
                 s   = waveform(len(eeg['sig']), fs, ons, 1.0)
-                tpl = {**eeg, 'sig': s[:, None] * centered_weights(eeg['names'])[None, :]}
+                tpl = {**eeg, 'sig': s[:, None] * wc[None, :]}
                 inj = causal_filter(sos, clean(tpl, cl)['sig'][:, [k]])[:, 0]
-                raw = s * centered_weights(eeg['names'])[k]
+                raw = s * wc[k]
 
                 # Measured onset-locked average, same cleaning and filter.
                 mea = causal_filter(sos, clean(eeg, cl)['sig'][:, [k]])[:, 0]

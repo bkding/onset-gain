@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from reach_or_cue.slots import flip_p
+from reach_or_cue.online import flip_p
 
 # Detection compared at nominal and actual false-alarm rate 5 per min.
 RATE    = 5.0

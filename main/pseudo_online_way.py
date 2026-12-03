@@ -7,13 +7,15 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from reach_or_cue.config import FEATURE_SETS, MAIN_WINDOW, MAX_CENSORED, TARGET_FP, WINDOWS
-from reach_or_cue.way import label_times, load_lifts, load_series, select_test_runs
+from reach_or_cue.config import (FEATURE_SETS, MAIN_WINDOW, MAX_CENSORED, PARTICIPANTS, TARGET_FP,
+                                 WINDOWS)
+from reach_or_cue.way import label_times, load_lifts, load_series, split_runs
 from reach_or_cue.features import EEG_REGIONS, eeg_features, emg_features, series_features
-from reach_or_cue.ica import clean, load_cleaner
+from reach_or_cue.ica import clean_features, load_cleaner
 from reach_or_cue.online import (N_RANDOM, choose_threshold, detect_events, first_triggers,
-                                 fit_score, ols_slope, prep_windows, random_events, score_all,
-                                 sign_flip_p, simulate, timer_delay, tobit)
+                                 fit_score, ols_slope, operating_points, prep_windows,
+                                 random_events, score_all, sign_flip_p, simulate, timer_delay,
+                                 tobit)
 
 # Bootstrap and random seed.
 N_BOOT = 300
@@ -56,10 +58,9 @@ def score_participant(pdir, pid, baseline_dir, out_dir, region, target_fp, label
     if (out_dir / f'scores_P{pid}.npz').exists():
         print(f'P{pid}: scores cached')
         return
-    events    = load_lifts(pdir, pid, labels)
-    test_runs = select_test_runs(events)
-    runs      = sorted(int(r) for r in events['run'].unique() if r not in test_runs)
-    c_table   = pd.read_csv(baseline_dir / f'P{pid}' / 'baseline_auc_folds.csv')
+    events = load_lifts(pdir, pid, labels)
+    runs, test_runs = split_runs(events)
+    c_table = pd.read_csv(baseline_dir / f'P{pid}' / 'baseline_auc_folds.csv')
 
     # Full-grid features and matched-rest labels.
     data = {}
@@ -72,7 +73,7 @@ def score_participant(pdir, pid, baseline_dir, out_dir, region, target_fp, label
         feats    = (series_features(series, t, region) if ica is None else
                     pd.concat([eeg_features(series['eeg'], t, region),
                                emg_features(series['emg'], t)], axis=1))
-        data[run] = {'t': t, 'label': label, 'X': feats, 'duration': duration,
+        data[run] = {'t': t, 'label': label, 'X': feats,
                      'prep': prep_windows(ev, t, *WINDOWS[MAIN_WINDOW])}
         if ica is not None:
             data[run]['eeg'] = series['eeg']
@@ -85,7 +86,8 @@ def score_participant(pdir, pid, baseline_dir, out_dir, region, target_fp, label
     for held in runs:
         train_runs = [r for r in runs if r != held]
         if ica is not None:
-            data = _clean_fold(data, load_cleaner(ica, pid, held), region)
+            cleaner = load_cleaner(ica, pid, held)
+            data    = {run: clean_features(d, cleaner, region) for run, d in data.items()}
         for fset in FEATURE_SETS:
             c = float(c_table.loc[(c_table['held_series'] == held) &
                                   (c_table['features'] == fset), 'c_chosen'].iloc[0])
@@ -188,25 +190,7 @@ def evaluate_participant(pid, out_dir):
 
 def summarize(pids, out_dir, target_fp):
     ev = pd.concat([pd.read_csv(out_dir / f'events_P{p}.csv') for p in pids], ignore_index=True)
-    ev['leads'] = ev['leads'].fillna('')
-
-    # Per-subject operating points, random reps averaged.
-    keys = ['pid', 'detector', 'window', 'rep']
-    agg  = (ev.groupby(keys)
-              .agg(n_trials=('n_trials', 'sum'), n_hit=('n_hit', 'sum'), n_fp=('n_fp', 'sum'),
-                   free_min=('free_min', 'sum'), n_motion=('n_motion', 'sum'),
-                   leads=('leads', lambda s: ';'.join(x for x in s if x)))
-              .reset_index())
-    agg['lead_med_ms'] = agg['leads'].map(
-        lambda s: 1000 * np.median(np.array(s.split(';'), float)) if s else np.nan)
-    agg['detect_pct']  = 100 * agg['n_hit'] / agg['n_trials']
-    agg['fp_per_min']  = agg['n_fp'] / agg['free_min']
-    agg['motion_per_trial'] = agg['n_motion'] / agg['n_trials']
-    cols    = ['detect_pct', 'lead_med_ms', 'fp_per_min', 'motion_per_trial']
-    per_sub = agg.groupby(['pid', 'detector', 'window'])[cols].mean().reset_index()
-    per_sub.to_csv(out_dir / 'operating_points.csv', index=False)
-    group = per_sub.groupby(['window', 'detector'])[cols].agg(['mean', 'min', 'max'])
-    group.to_csv(out_dir / 'operating_points_group.csv')
+    per_sub, group = operating_points(ev, out_dir)
 
     # Slopes and simulation.
     sl  = pd.concat([pd.read_csv(out_dir / f'slope_P{p}.csv') for p in pids], ignore_index=True)
@@ -252,17 +236,6 @@ def summarize(pids, out_dir, target_fp):
     _plot(per_sub, sl, sim_sum, out_dir, target_fp)
 
 
-def _clean_fold(data, cleaner, region):
-    # EEG features of every series recomputed with the cleaner of this fold.
-    out = {}
-    for run, d in data.items():
-        X = d['X'].copy()
-        eeg = eeg_features(clean(d['eeg'], cleaner), d['t'], region)
-        X[eeg.columns] = eeg.to_numpy()
-        out[run] = {**d, 'X': X}
-    return out
-
-
 def _plot(per_sub, sl, sim_sum, out_dir, target_fp):
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.4))
 
@@ -289,7 +262,7 @@ def _plot(per_sub, sl, sim_sum, out_dir, target_fp):
     ax.axhline(0, color='C3', lw=1, ls='--')
     ax.axhline(1, color='0.4', lw=1, ls='--')
     ax.set_ylim(-1.0, 2.0)
-    ax.set_xticks(range(1, 13))
+    ax.set_xticks(PARTICIPANTS['way'])
     ax.set_xlabel('Participant')
     ax.set_ylabel('Slope of trigger latency on RT')
     ax.set_title('Slope test (0 = follows LED, 1 = follows hand)', fontsize=9)
@@ -307,7 +280,7 @@ def _plot(per_sub, sl, sim_sum, out_dir, target_fp):
     ax.axhline(0, color='C3', lw=1, ls='--')
     ax.axhline(1, color='0.4', lw=1, ls='--')
     ax.set_ylim(-1.0, 2.0)
-    ax.set_xticks(range(1, 13))
+    ax.set_xticks(PARTICIPANTS['way'])
     ax.set_xlabel('Participant')
     ax.set_title('Simulated streams: does the estimator recover 0 and 1?', fontsize=9)
     ax.legend(fontsize=6)

@@ -3,6 +3,8 @@ import re
 import zipfile
 from pathlib import Path
 
+from reach_or_cue.config import PARTICIPANTS
+
 # Copy buffer.
 CHUNK = 1 << 22 # bytes
 
@@ -12,7 +14,7 @@ def main():
                                                  'from the figshare archives.')
     parser.add_argument('zip_dir', help='folder holding P1.zip ... P12.zip')
     parser.add_argument('out_dir', help='data folder, one P# subfolder per participant')
-    parser.add_argument('--participants', default=','.join(str(p) for p in range(1, 13)))
+    parser.add_argument('--participants', default=','.join(str(p) for p in PARTICIPANTS['way']))
     args = parser.parse_args()
     for pid in args.participants.split(','):
         _extract(Path(args.zip_dir), Path(args.out_dir), pid)

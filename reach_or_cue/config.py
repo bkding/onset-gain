@@ -1,7 +1,12 @@
+import os
+
 # Decision grid and labels.
 STEP      = 0.05 # s
 PRE_ONSET = 0.5  # s, positive window before hand start
 MIN_RT    = 0.1  # s, shorter reaction times are false starts
+
+# Participants with a fixed list; Kueper participants come from the split.
+PARTICIPANTS = {'way': tuple(range(1, 13)), 'thapa': tuple(range(1, 24))}
 
 # Series types.
 WEIGHT_BLOCK = 1 # BlockType of weight series
@@ -39,3 +44,6 @@ SIM_MOV_LAG = 0.1  # s, lead of movement-locked events
 # Inner blocks when one training run remains.
 N_BLOCKS  = 4
 BLOCK_GAP = 2.0 # s, dropped between blocks
+
+# Threads for the inner C searches.
+N_THREADS = int(os.environ.get('SLOT_THREADS', '3'))

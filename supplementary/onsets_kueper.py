@@ -6,13 +6,11 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import scipy.signal
 
-from reach_or_cue.kueper import load_set, movements
+from reach_or_cue.kueper import dev_sets, load_set, movements
+from reach_or_cue.onsets import jerk, lowpass_acc
 
 # Accelerometer jerk, as in the Thapa audit.
-F_ACC     = 10.0        # Hz, zero-phase low-pass
-SMOOTH    = 0.05        # s, centred moving average
 ANCHOR    = (-0.5, 1.0) # s around S22, search for the peak
 REST      = (-2.0, -1.0) # s before S22
 BASE_SD   = 3.0
@@ -49,12 +47,12 @@ def detect(root, split, pid, out_dir):
     if (out_dir / f'onsets_{pid}.csv').exists():
         print(f'{pid}: cached')
         return
-    dev, parts = split[(split['participant'] == pid) & (split['split'] == 'dev')], []
-    runs = []
+    dev, runs, parts = dev_sets(split, pid), [], []
     for r in dev.itertuples():
-        d = load_set(root, r.file)
-        runs.append((r.set, movements(d['markers']), jerk(d['acc']['sig'], d['acc']['fs']),
-                     d['acc']['fs']))
+        d  = load_set(root, r.file)
+        fs = d['acc']['fs']
+        j  = jerk(lowpass_acc(d['acc']['sig'], fs), fs)
+        runs.append((r.set, movements(d['markers']), j, fs))
     rest  = np.concatenate([[_rest(j, fs, t) for t in mv['s22']] for _, mv, j, fs in runs])
     floor = FLOOR_REL * np.nanmedian(rest)
     for s, mv, j, fs in runs:
@@ -92,13 +90,6 @@ def summarize(pids, root, split, out_dir):
               f'median {1000 * late["s100_minus_s22"].median():.0f} ms')
         print('acc exclusions:', t['acc_reason'].value_counts().to_dict())
     _plot(t, root, split, out_dir)
-
-
-def jerk(acc, fs):
-    a = scipy.signal.sosfiltfilt(scipy.signal.butter(4, F_ACC, fs=fs, output='sos'), acc, axis=0)
-    j = np.r_[0.0, np.linalg.norm(np.diff(a, axis=0), axis=1)] * fs
-    k = int(round(SMOOTH * fs))
-    return np.convolve(j, np.ones(k) / k, mode='same')
 
 
 def _rest(j, fs, t):
@@ -143,9 +134,10 @@ def _plot(t, root, split, out_dir):
         for ax, e in zip(axes[row], sel.itertuples()):
             key = (e.participant, e.set)
             if key not in cache:
-                f = split[(split['participant'] == e.participant) & (split['set'] == e.set)]
-                d = load_set(root, f['file'].iloc[0])
-                cache = {key: (jerk(d['acc']['sig'], d['acc']['fs']), d['acc']['fs'])}
+                f  = split[(split['participant'] == e.participant) & (split['set'] == e.set)]
+                d  = load_set(root, f['file'].iloc[0])
+                fs = d['acc']['fs']
+                cache = {key: (jerk(lowpass_acc(d['acc']['sig'], fs), fs), fs)}
             j, fs = cache[key]
             i0, i1 = (int(round((e.s22 + w) * fs)) for w in PLOT_WIN)
             ax.plot(np.arange(i0, i1) / fs - e.s22, j[i0:i1], color='0.2', lw=0.8)

@@ -4,6 +4,8 @@ import mne
 import numpy as np
 import scipy.signal
 
+from .features import eeg_features
+
 # Fitting copy, used only to estimate the cleaning matrix.
 F_HIGHPASS = 1.0          # Hz, ICA fitting copy
 F_REGRESS  = (0.05, 30.0) # Hz, EOG regression copy
@@ -15,11 +17,8 @@ SEED       = 0
 SSC_SHARE = 0.15
 R2_ANY    = 0.15 # per-reference squared correlation, diagnostic only
 
-try:
-    import picard  # noqa: F401
-    METHOD = 'picard'
-except ImportError:
-    METHOD = 'fastica'
+# ICA algorithm.
+METHOD = 'fastica'
 
 
 def fit_copy(x, fs, band=None):
@@ -83,6 +82,8 @@ def fit_regression(eeg_runs, eog_runs, fs, names, car):
 
 
 def clean(eeg, cleaner, eog=None):
+    if cleaner is None:
+        return eeg
     assert list(eeg['names']) == [str(n) for n in cleaner['names']]
     x = eeg['sig'] - eeg['sig'].mean(axis=1, keepdims=True) if cleaner['car'] else eeg['sig']
     y = x @ cleaner['A'].T + cleaner['b']
@@ -93,6 +94,14 @@ def clean(eeg, cleaner, eog=None):
 
 def save_cleaner(path, cleaner):
     np.savez_compressed(path, **{k: np.asarray(v) for k, v in cleaner.items()})
+
+
+def clean_features(d, cleaner, region='central'):
+    # EEG feature columns of one run recomputed with the cleaner of a fold.
+    X   = d['X'].copy()
+    eeg = eeg_features(clean(d['eeg'], cleaner, d.get('eog')), d['t'], region)
+    X[eeg.columns] = eeg.to_numpy()
+    return {**d, 'X': X}
 
 
 def load_cleaner(ica_dir, pid, held):

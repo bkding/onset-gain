@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
@@ -10,14 +8,10 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from . import kueper, thapa
-from .config import BLOCK_GAP, G_CUE_GUARD, N_BLOCKS, WINDOWS, WINDOW_G
-from .evaluation import MAX_ITER, TOL
-from .features import eeg_features, emg_features
+from .config import G_CUE_GUARD, N_BLOCKS, WINDOWS, WINDOW_G
+from .evaluation import MAX_ITER, TOL, block_ids
+from .features import eeg_features
 from .ica import clean
-from .online import prep_windows as way_prep_windows
-from .way import label_times as way_label_times
-from .way import load_led_off, load_lifts, load_series, select_test_runs
 
 # Time features.
 TIME_CAP = 15.0 # s, time variables truncated here
@@ -34,7 +28,7 @@ KNOT_QUANTILES = {3: (0.10, 0.50, 0.90),
 TIME_SPEC = {'way':    (('tf_led', 'tf_led_on'), ('tf_ledoff', None)),
              'thapa':  (('tf_tone', 'tf_cue'), ('tf_end', None)),
              'kueper': (('tf_push', None),)}
-STATES    = {'way': ('tf_led_on',), 'thapa': ('tf_cue',), 'kueper': ()}
+STATES    = {ds: tuple(s for _, s in spec if s) for ds, spec in TIME_SPEC.items()}
 
 # Models: name -> (time features, feature prefixes).
 MODELS = {'Time':                (True, ()),
@@ -138,14 +132,13 @@ class OffsetModel(BaseEstimator, ClassifierMixin):
         self.time_   = make_timing_model(self.c_time, self.spec, list(self.states),
                                          self.n_knots).fit(X, y)
         self.scaler_ = StandardScaler().fit(X[list(self.cols)])
-        o = self.time_.decision_function(X)
+        raw = self.time_.decision_function(X)
         Z = self.scaler_.transform(X[list(self.cols)])
         sw = np.where(y == 1, len(y) / (2 * y.sum()), len(y) / (2 * (len(y) - y.sum())))
         sg = 2 * y - 1
 
-        o  = (o - o.mean()) / max(o.std(), 1e-12)
-        self.o_scale_ = (self.time_.decision_function(X).mean(),
-                         max(self.time_.decision_function(X).std(), 1e-12))
+        self.o_scale_ = (raw.mean(), max(raw.std(), 1e-12))
+        o = (raw - self.o_scale_[0]) / self.o_scale_[1]
 
         # Balanced, L2-penalized logistic loss in the scaling of LogisticRegression.
         def loss(theta):
@@ -195,69 +188,11 @@ def time_since_on(t, on, off):
     return np.where(state > 0, time_since(t, on), 0.0), state
 
 
-def load_way(args, pid):
-    pdir      = Path(args.data_root) / f'P{pid}'
-    labels    = args.labels or 'audit'
-    events    = load_lifts(pdir, pid, labels)
-    test_runs = select_test_runs(load_lifts(pdir, pid))
-    leds      = load_led_off(pdir, pid)
-    units = {}
-    for run in sorted(int(r) for r in events['run'].unique() if r not in test_runs):
-        series   = load_series(pdir, pid, run)
-        duration = min(len(series['eeg']['sig']) / series['eeg']['fs'],
-                       len(series['emg']['sig']) / series['emg']['fs'])
-        ev       = events[events['run'] == run]
-        led      = leds[leds['run'] == run]
-        t, label = way_label_times(duration, ev, 'all')
-        tf_led, state = time_since_on(t, led['led_on'], led['led_off'])
-        timef = pd.DataFrame({'tf_led_on': state, 'tf_led': tf_led,
-                              'tf_ledoff': time_since(t, led['led_off'], 0.0)})
-        units[run] = {'t': t, 'label': label, 'time': timef, 'eeg': series['eeg'],
-                      'fixed': emg_features(series['emg'], t), 'eog': None,
-                      'preps': {name: way_prep_windows(ev, t, pre, post, guard)
-                                for name, (pre, post, guard) in EVAL_WINDOWS['way'].items()}}
-    return units
-
-
-def load_thapa(args, pid):
-    ev_all = _thapa_events(Path(args.events), pid, args.labels)
-    units  = {}
-    for (ses, run), ev in ev_all.groupby(['ses', 'run']):
-        ev = ev.sort_values('tone').reset_index(drop=True)
-        d  = thapa.load_run(Path(args.data_root), pid, ses, run)
-        t, label = thapa.label_times(d['duration'], ev, 'all')
-        tf_tone, state = time_since_on(t, ev['tone'], ev['end'])
-        timef = pd.DataFrame({'tf_cue': state, 'tf_tone': tf_tone,
-                              'tf_end': time_since(t, ev['end'], 0.0)})
-        rest_labels = {rest: thapa.label_times(d['duration'], ev, rest)[1] for rest in THAPA_RESTS}
-        units[run] = {'t': t, 'label': label, 'time': timef, 'eeg': d['eeg'], 'eog': d['eog'],
-                      'fixed': None, 'rest_labels': rest_labels,
-                      'preps': {name: thapa.prep_windows(ev, t, pre, post)
-                                for name, (pre, post, _) in EVAL_WINDOWS['thapa'].items()}}
-    return units
-
-
-def load_kueper(args, pid):
-    split = pd.read_csv(args.events)
-    dev   = split[(split['participant'] == pid) & (split['split'] == 'dev')]
-    units = {}
-    for r in dev.itertuples():
-        d  = kueper.load_set(Path(args.data_root), r.file)
-        mv = kueper.movements(d['markers'], 's22')
-        t, label = kueper.label_times(d['duration'], mv, d['markers'])
-        timef = pd.DataFrame({'tf_push': kueper.since_push(t, d['markers'])})
-        units[int(r.set)] = {'t': t, 'label': label, 'time': timef, 'eeg': d['eeg'], 'eog': None,
-                             'fixed': None,
-                             'preps': {name: kueper.prep_windows(mv, d['markers'], t, pre, post)
-                                       for name, (pre, post, _) in EVAL_WINDOWS['kueper'].items()}}
-    return units
-
-
 def unit_features(unit, cleaner):
-    eeg = unit['eeg'] if cleaner is None else clean(unit['eeg'], cleaner, unit['eog'])
+    eeg = clean(unit['eeg'], cleaner, unit['eog'])
     parts = [eeg_features(eeg, unit['t']), unit['time'].reset_index(drop=True)]
-    if unit['fixed'] is not None:
-        parts.insert(1, unit['fixed'].reset_index(drop=True))
+    if unit['emg'] is not None:
+        parts.insert(1, unit['emg'].reset_index(drop=True))
     return pd.concat(parts, axis=1)
 
 
@@ -282,14 +217,13 @@ def oof_scores(units, X, train_runs, build, c):
             W = train_windows(units, X, [r for r in train_runs if r != j])
             out[j] = build(c).fit(W, W['label']).predict_proba(X[j])[:, 1]
         return out
-    j     = train_runs[0]
-    t     = units[j]['t']
-    W     = unit_windows(units[j], X[j])
-    edges = np.linspace(t.min(), t.max() + 1e-9, N_BLOCKS + 1)
-    block = np.clip(np.searchsorted(edges, t, side='right') - 1, 0, N_BLOCKS - 1)
-    wb    = np.clip(np.searchsorted(edges, W['t'].to_numpy(), side='right') - 1, 0, N_BLOCKS - 1)
-    near  = np.min(np.abs(W['t'].to_numpy()[:, None] - edges[None, 1:-1]), axis=1) < BLOCK_GAP / 2
-    out   = np.empty(len(t))
+    j    = train_runs[0]
+    t    = units[j]['t']
+    W    = unit_windows(units[j], X[j])
+    keep = units[j]['label'] >= 0
+    out  = np.empty(len(t))
+    block, gap = block_ids(t)
+    wb, near   = block[keep], gap[keep]
     for b in range(N_BLOCKS):
         fit = W[(wb != b) & ~near]
         out[block == b] = build(c).fit(fit, fit['label']).predict_proba(X[j][block == b])[:, 1]
@@ -311,19 +245,7 @@ def train_windows(units, X, train_runs, rest=None):
     return W if len(train_runs) >= 2 else _blocks(W)
 
 
-def _thapa_events(events_dir, sub, labels):
-    ev = pd.read_csv(events_dir / f'events_sub{sub:02d}.csv')
-    return thapa.audit_labels(ev) if labels == 'audit' else ev
-
-
 def _blocks(W):
     # Contiguous time blocks of the single training run, with gaps dropped.
-    t     = W['t'].to_numpy()
-    edges = np.linspace(t.min(), t.max() + 1e-9, N_BLOCKS + 1)
-    block = np.clip(np.searchsorted(edges, t, side='right') - 1, 0, N_BLOCKS - 1)
-    near  = np.min(np.abs(t[:, None] - edges[None, 1:-1]), axis=1) < BLOCK_GAP / 2
+    block, near = block_ids(W['t'].to_numpy())
     return W.assign(grp=block)[~near].reset_index(drop=True)
-
-
-# Loaders: one unit per dev run with grid, labels, time features, raw EEG and event windows.
-LOADERS = {'way': load_way, 'thapa': load_thapa, 'kueper': load_kueper}

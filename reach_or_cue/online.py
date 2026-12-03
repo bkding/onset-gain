@@ -5,9 +5,11 @@ import pandas as pd
 from scipy.optimize import minimize
 from scipy.stats import norm
 
-from .config import (MIN_RT, PRE_CUE, REFRACTORY, SEARCH, SIM_CUE_LAG, SIM_DETECT, SIM_JITTER,
-                     SIM_MOV_LAG, STEP, STOP_GUARD, TARGET_FP, WINDOWS)
-from .evaluation import make_model
+from .config import (MIN_RT, N_BLOCKS, PRE_CUE, REFRACTORY, SEARCH, SIM_CUE_LAG, SIM_DETECT,
+                     SIM_JITTER, SIM_MOV_LAG, STEP, STOP_GUARD, TARGET_FP, WINDOWS)
+from .evaluation import block_ids, make_model
+from .intervals import inside, merge
+from .way import mask_start
 
 # Timer delay grid.
 D_GRID = np.round(np.arange(0.0, 1.5001, 0.005), 4) # s
@@ -23,6 +25,9 @@ STOP_RUN      = 3   # consecutive candidates above STOP_FP
 
 # Rate-matched random references per detector.
 N_RANDOM = 100
+
+# Operating curves: thresholds at score quantiles.
+CURVE_QUANTILES = 1 - np.logspace(np.log10(2e-5), np.log10(0.6), 90)
 
 
 def detect_events(t, score, thr):
@@ -46,32 +51,24 @@ def random_events(rng, rate, t0, t1):
 
 
 def prep_windows(ev, t, pre, post, cue_guard=None):
-    start = ev['hand_start']
-    if 'hand_start_dataset' in ev:
-        start = start.fillna(np.minimum(ev['led_on'], ev['hand_start_dataset']))
+    start = mask_start(ev)
     valid = ev.assign(mask_start=start)[start.notna()].sort_values('mask_start')
-    use   = valid[valid['hand_start'].notna() & (valid['rt'] >= MIN_RT)]
+    ok    = valid['hand_start'].notna() & (valid['rt'] >= MIN_RT)
+    use   = valid[ok]
 
     # Merged motion masks, excluded trials included.
     lo = (valid['mask_start'] - pre).to_numpy()
     hi = (valid['hand_stop'] + STOP_GUARD).to_numpy()
     if cue_guard is not None:
-        scored = (valid['hand_start'].notna() & (valid['rt'] >= MIN_RT)).to_numpy()
+        scored = ok.to_numpy()
         lo     = lo.copy()
         lo[scored] = np.maximum(lo[scored], valid['led_on'].to_numpy()[scored] + cue_guard)
-    m_lo, m_hi = [], []
-    for a, b in zip(lo, hi):
-        if m_lo and a <= m_hi[-1]:
-            m_hi[-1] = max(m_hi[-1], b)
-        else:
-            m_lo.append(a)
-            m_hi.append(b)
-    m_lo, m_hi = np.array(m_lo), np.array(m_hi)
+    m_lo, m_hi = merge(lo, hi)
     hs   = use['hand_start'].to_numpy()
     w_lo = hs - pre if cue_guard is None else np.maximum(hs - pre,
                                                          use['led_on'].to_numpy() + cue_guard)
     return {'m_lo': m_lo, 'm_hi': m_hi, 'hs': hs, 'w_lo': w_lo, 'w_hi': hs + post,
-            'free_min': (~_inside(t, m_lo, m_hi)).sum() * STEP / 60}
+            'free_min': (~inside(t, m_lo, m_hi)).sum() * STEP / 60}
 
 
 def score_events(trig, p):
@@ -85,8 +82,8 @@ def score_events(trig, p):
     leads = p['hs'][hitv] - trig[i[hitv]]
 
     # Triggers in masks, hit windows and free time.
-    in_mask = _inside(trig, p['m_lo'], p['m_hi'])
-    in_hit  = _inside(trig, p['w_lo'], p['w_hi'])
+    in_mask = inside(trig, p['m_lo'], p['m_hi'])
+    in_hit  = inside(trig, p['w_lo'], p['w_hi'])
     return {'n_trials': len(p['hs']), 'n_hit': int(hitv.sum()), 'leads': leads,
             'n_fp': int((~in_mask).sum()), 'n_motion': int((in_mask & ~in_hit).sum()),
             'free_min': p['free_min']}
@@ -224,6 +221,19 @@ def sign_flip_p(d):
     return float(np.mean(np.abs((signs * d).mean(axis=1)) >= obs - 1e-12))
 
 
+def flip_p(d, n=200000, seed=0, exact=16):
+    # Exact test up to exact values, Monte Carlo above.
+    d = np.asarray(d, float)
+    d = d[np.isfinite(d)]
+    if len(d) == 0:
+        return np.nan
+    if len(d) <= exact:
+        return sign_flip_p(d)
+    rng   = np.random.default_rng(seed)
+    signs = rng.choice((-1, 1), size=(n, len(d)))
+    return float(np.mean(np.abs((signs * d).mean(axis=1)) >= abs(d.mean()) - 1e-12))
+
+
 def choose_threshold(oof, data, train_runs, target_fp):
     allscores = np.concatenate(list(oof.values()))
     cands     = np.unique(np.quantile(allscores, THR_QUANTILES))[::-1]
@@ -250,6 +260,17 @@ def fit_score(data, train_runs, score_run, cols, c):
     return model.predict_proba(data[score_run]['X'][cols])[:, 1], int(model[-1].n_iter_[0])
 
 
+def block_scores(d, cols, c):
+    # Out-of-block scores within the single training run.
+    block, gap = block_ids(d['t'])
+    out = np.empty(len(d['t']))
+    for b in range(N_BLOCKS):
+        fit   = (block != b) & ~gap & (d['label'] >= 0)
+        model = make_model(c).fit(d['X'].loc[fit, cols], d['label'][fit])
+        out[block == b] = model.predict_proba(d['X'].loc[block == b, cols])[:, 1]
+    return out
+
+
 def score_all(pid, run, detector, trig, preps, rep=0):
     rows = []
     for name, p in preps.items():
@@ -261,8 +282,41 @@ def score_all(pid, run, detector, trig, preps, rep=0):
     return rows
 
 
-def _inside(x, lo, hi):
-    if len(lo) == 0 or len(x) == 0:
-        return np.zeros(len(x), bool)
-    j = np.searchsorted(lo, x, side='right') - 1
-    return (j >= 0) & (x < hi[np.clip(j, 0, None)])
+def operating_curve(t, scores, preps):
+    # Detection rate and false alarms per threshold, one threshold shared across runs.
+    thrs = np.unique(np.quantile(np.concatenate(list(scores.values())), CURVE_QUANTILES))[::-1]
+    rows = []
+    for th in thrs:
+        res = [score_events(detect_events(t[r], s, th), preps[r]) for r, s in scores.items()]
+        n_hit, n_tr = sum(x['n_hit'] for x in res), sum(x['n_trials'] for x in res)
+        n_fp, free  = sum(x['n_fp'] for x in res), sum(x['free_min'] for x in res)
+        rows.append({'threshold': th, 'detect_pct': 100 * n_hit / max(n_tr, 1),
+                     'fp_per_min': n_fp / free})
+    return rows
+
+
+def event_rates(ev, keys):
+    # Event counts summed per group, with median lead, detection rate and false alarms per min.
+    ev  = ev.assign(leads=ev['leads'].fillna(''))
+    agg = (ev.groupby(keys)
+             .agg(n_trials=('n_trials', 'sum'), n_hit=('n_hit', 'sum'), n_fp=('n_fp', 'sum'),
+                  free_min=('free_min', 'sum'), n_motion=('n_motion', 'sum'),
+                  leads=('leads', lambda s: ';'.join(x for x in s if x)))
+             .reset_index())
+    agg['lead_med_ms'] = agg['leads'].map(
+        lambda s: 1000 * np.median(np.array(s.split(';'), float)) if s else np.nan)
+    agg['detect_pct']       = 100 * agg['n_hit'] / agg['n_trials']
+    agg['fp_per_min']       = agg['n_fp'] / agg['free_min']
+    agg['motion_per_trial'] = agg['n_motion'] / agg['n_trials']
+    return agg.drop(columns='leads')
+
+
+def operating_points(ev, out_dir):
+    # Per-subject operating points with random reps averaged, then group mean, min and max.
+    agg     = event_rates(ev, ['pid', 'detector', 'window', 'rep'])
+    cols    = ['detect_pct', 'lead_med_ms', 'fp_per_min', 'motion_per_trial']
+    per_sub = agg.groupby(['pid', 'detector', 'window'])[cols].mean().reset_index()
+    per_sub.to_csv(out_dir / 'operating_points.csv', index=False)
+    group = per_sub.groupby(['window', 'detector'])[cols].agg(['mean', 'min', 'max'])
+    group.to_csv(out_dir / 'operating_points_group.csv')
+    return per_sub, group

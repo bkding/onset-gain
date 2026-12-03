@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from .config import PRE_ONSET, STEP, STOP_GUARD
+from .intervals import inside, merge
 
 # Recording.
 REF_CHANNEL  = 'FCz'
@@ -37,19 +38,17 @@ def load_set(root, file):
     eeg = raw.get_data(picks='eeg').T * 1e6
     acc = raw.get_data(picks=list(ACC_CHANNELS)).T
     names = [raw.ch_names[i] for i in mne.pick_types(raw.info, eeg=True)]
-    mk = []
-    for a in raw.annotations:
-        m = re.search(r'S\s*(\d+)$', a['description'])
-        if m:
-            mk.append({'code': int(m.group(1)), 'time': float(a['onset'])})
     return {'eeg': {'sig': eeg, 'fs': fs, 'names': names}, 'acc': {'sig': acc, 'fs': fs},
-            'markers': pd.DataFrame(mk).sort_values('time').reset_index(drop=True),
-            'duration': len(eeg) / fs}
+            'markers': _markers(raw), 'duration': len(eeg) / fs}
+
+
+def read_markers(path):
+    return _markers(mne.io.read_raw_brainvision(path, preload=False, verbose='error'))
 
 
 def movements(mk, onset='s22'):
-    t22, t23 = _times(mk, RELEASE), _times(mk, PUSH)
-    t100, t3 = _times(mk, MOCAP), _times(mk, ERROR)
+    t22, t23 = marker_times(mk, RELEASE), marker_times(mk, PUSH)
+    t100, t3 = marker_times(mk, MOCAP), marker_times(mk, ERROR)
     rows = []
     for t in t22:
         near = t100[np.abs(t100 - t) <= MOCAP_PAIR]
@@ -67,8 +66,8 @@ def movements(mk, onset='s22'):
 
 
 def session_span(mk, duration):
-    start = _times(mk, START)
-    end   = _times(mk, END)
+    start = marker_times(mk, START)
+    end   = marker_times(mk, END)
     lo = max(WARMUP, start[0] if len(start) else 0.0)
     hi = end[-1] if len(end) and end[-1] > lo else duration
     return lo, min(hi, duration - STEP)
@@ -80,10 +79,10 @@ def motion_masks(mv, mk, before=REST_BEFORE, after=REST_AFTER):
     stop  = mv['push'].fillna(mv['s22'] + NO_PUSH)
     lo = list(start - before)
     hi = list(stop + after)
-    for t in _times(mk, EXTRA):
+    for t in marker_times(mk, EXTRA):
         lo.append(t + EXTRA_SPAN[0])
         hi.append(t + EXTRA_SPAN[1])
-    return _merge(np.array(lo), np.array(hi))
+    return merge(np.array(lo), np.array(hi))
 
 
 def label_times(duration, mv, mk):
@@ -95,9 +94,9 @@ def label_times(duration, mv, mk):
 
     # Rest outside movement masks, dropping inter-trial gaps that end in an error.
     lo, hi = motion_masks(mv, mk)
-    free   = ~_inside(t, lo, hi)
+    free   = ~inside(t, lo, hi)
     gap_lo = np.r_[t0, hi]
-    for ts in _times(mk, ERROR):
+    for ts in marker_times(mk, ERROR):
         k = np.flatnonzero(gap_lo <= ts)
         if len(k):
             a = gap_lo[k[-1]]
@@ -108,7 +107,7 @@ def label_times(duration, mv, mk):
 
 
 def since_push(t, mk):
-    push = _times(mk, PUSH)
+    push = marker_times(mk, PUSH)
     k    = np.searchsorted(push, t, side='right') - 1
     t0   = session_span(mk, np.inf)[0]
     return np.where(k >= 0, t - push[np.clip(k, 0, None)], t - t0)
@@ -118,27 +117,22 @@ def prep_windows(mv, mk, t, pre, post):
     lo, hi = motion_masks(mv, mk, before=pre, after=STOP_GUARD)
     hs     = np.sort(mv.loc[mv['valid'], 'onset'].to_numpy())
     return {'m_lo': lo, 'm_hi': hi, 'hs': hs, 'w_lo': hs - pre, 'w_hi': hs + post,
-            'free_min': (~_inside(t, lo, hi)).sum() * STEP / 60}
+            'free_min': (~inside(t, lo, hi)).sum() * STEP / 60}
 
 
-def _times(mk, code):
+def marker_times(mk, code):
     return np.sort(mk.loc[mk['code'] == code, 'time'].to_numpy())
 
 
-def _merge(lo, hi):
-    order = np.argsort(lo)
-    m_lo, m_hi = [], []
-    for a, b in zip(lo[order], hi[order]):
-        if m_lo and a <= m_hi[-1]:
-            m_hi[-1] = max(m_hi[-1], b)
-        else:
-            m_lo.append(a)
-            m_hi.append(b)
-    return np.array(m_lo), np.array(m_hi)
+def dev_sets(split, pid):
+    return split[(split['participant'] == pid) & (split['split'] == 'dev')]
 
 
-def _inside(x, lo, hi):
-    if len(lo) == 0 or len(x) == 0:
-        return np.zeros(len(x), bool)
-    j = np.searchsorted(lo, x, side='right') - 1
-    return (j >= 0) & (x < hi[np.clip(j, 0, None)])
+def _markers(raw):
+    # Stimulus markers 'S n' sorted by time.
+    mk = []
+    for a in raw.annotations:
+        m = re.search(r'S\s*(\d+)$', a['description'])
+        if m:
+            mk.append({'code': int(m.group(1)), 'time': float(a['onset'])})
+    return pd.DataFrame(mk).sort_values('time').reset_index(drop=True)

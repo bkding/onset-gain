@@ -6,13 +6,12 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import scipy.signal
 
+from reach_or_cue.config import PARTICIPANTS
+from reach_or_cue.onsets import jerk, lowpass_acc
 from reach_or_cue.thapa import FS, load_events, load_run
 
 # Rate of change of the low-passed acceleration (jerk magnitude).
-F_ACC     = 10.0 # Hz, zero-phase low-pass, offline labels only
-SMOOTH    = 0.05 # s, centred moving average
 BASE      = 0.5  # s, rest before the reference event
 BASE_SD   = 3.0
 FLOOR_REL = 0.5  # of the subject's median baseline threshold
@@ -38,7 +37,7 @@ def main():
     parser.add_argument('data_root', help='extracted BIDS folder')
     parser.add_argument('table', help='datatable.csv of all sessions')
     parser.add_argument('split', help='split.csv with dev and test runs')
-    parser.add_argument('--subjects', default=','.join(str(s) for s in range(1, 24)))
+    parser.add_argument('--subjects', default=','.join(str(s) for s in PARTICIPANTS['thapa']))
     parser.add_argument('--out', default='thapa_onsets_out')
     parser.add_argument('--stage', choices=('detect', 'summarize'), default='detect')
     args = parser.parse_args()
@@ -64,7 +63,8 @@ def detect_subject(root, table, split, sub, out_dir):
     for r in dev.itertuples():
         ev  = load_events(table, sub, r.ses, r.mat_run)
         acc = load_run(root, sub, r.ses, r.bids_run)['acc']['sig']
-        runs.append((r, ev, jerk(acc), _lowpass(acc)))
+        a   = lowpass_acc(acc, FS)
+        runs.append((r, ev, jerk(a, FS), a))
 
     # Subject floor from the pre-tone baselines.
     base_thr = np.concatenate([[_rest_level(j, e.tone) for e in ev.itertuples()]
@@ -139,23 +139,11 @@ def summarize(subs, root, out_dir):
     _plot_hist(v, out_dir)
 
 
-def jerk(acc):
-    a = _lowpass(acc)
-    j = np.r_[0.0, np.linalg.norm(np.diff(a, axis=0), axis=1)] * FS
-    k = int(round(SMOOTH * FS))
-    return np.convolve(j, np.ones(k) / k, mode='same')
-
-
 def _rest_level(j, t_ref):
     b0, b1 = int(round((t_ref - BASE) * FS)), int(round(t_ref * FS))
     if b0 < 0:
         return np.nan
     return j[b0:b1].mean() + BASE_SD * j[b0:b1].std()
-
-
-def _lowpass(acc):
-    return scipy.signal.sosfiltfilt(scipy.signal.butter(4, F_ACC, fs=FS, output='sos'), acc,
-                                    axis=0)
 
 
 def _backward(j, a, i0, i1, thr):
@@ -225,7 +213,7 @@ def _plot_examples(v, root, out_dir):
         for ax, e in zip(axes[row], picks.itertuples()):
             key = (e.sub, e.ses, e.run)
             if key not in cache:
-                cache = {key: jerk(load_run(root, *key)['acc']['sig'])}
+                cache = {key: jerk(lowpass_acc(load_run(root, *key)['acc']['sig'], FS), FS)}
             j = cache[key]
             i0, i1 = int((e.tone - 1) * FS), int(min(e.end, e.tone + 8) * FS)
             ax.plot(np.arange(i0, i1) / FS - e.tone, j[i0:i1], color='0.2', lw=0.8)

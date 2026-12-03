@@ -1,11 +1,10 @@
-import os
-
 import numpy as np
+import scipy.signal
 from sklearn.metrics import roc_auc_score
 
-from .config import BLOCK_GAP, N_BLOCKS
-from .evaluation import C_GRID, make_model
-from .slots import block_ids
+from .config import BLOCK_GAP, N_BLOCKS, N_THREADS
+from .evaluation import C_GRID, block_ids, make_model
+from .features import causal_filter
 
 # Decoders: upper band edge, target rate, window samples, anti-alias cutoff.
 DECODERS = {'xdawn':  {'name': 'xDAWN', 'hi': 5.0, 'fs': 25.0, 'n': 25, 'aa': 10.0},
@@ -34,8 +33,32 @@ INFER_BATCH = 4096
 # Inner networks: chronological groups of training runs.
 INNER_GROUPS = 3
 
-# Threads for the inner C search of xDAWN.
-N_THREADS = int(os.environ.get('SLOT_THREADS', '3'))
+
+def decoder_input(eeg, low, cfg, car):
+    # Causal band-pass and anti-alias filter at the native rate, common average first if car.
+    fs     = eeg['fs']
+    sos_bp = scipy.signal.butter(BP_ORDER, (low, cfg['hi']), btype='bandpass', fs=fs,
+                                 output='sos')
+    sos_aa = scipy.signal.butter(AA_ORDER, cfg['aa'], btype='lowpass', fs=fs, output='sos')
+    x = eeg['sig'] - eeg['sig'].mean(axis=1, keepdims=True) if car else eeg['sig']
+    return causal_filter(sos_aa, causal_filter(sos_bp, x)).astype(np.float32)
+
+
+def unmix(x, cleaner):
+    # Cleaning matrix on the filtered EEG; ICA cleaners only.
+    assert not np.any(cleaner['B']), 'decoders take ICA cleaners, not EOG regression'
+    return x @ cleaner['A'].astype(np.float32).T
+
+
+def decimation(fs, cfg):
+    step = int(round(fs / cfg['fs']))
+    assert abs(fs / step - cfg['fs']) < 1e-9, f'{fs} Hz is not an integer multiple'
+    return step
+
+
+def window_ends(t, fs):
+    # Last native sample at or before each grid point.
+    return np.floor(t * fs + 1e-9).astype(int)
 
 
 def fit_xdawn(sig, ends, y, units, train, held, step, cfg, strict):
@@ -49,10 +72,7 @@ def fit_xdawn(sig, ends, y, units, train, held, step, cfg, strict):
     else:
         r    = train[0]
         keep = np.flatnonzero(y[r] >= 0)
-        t    = units[r]['t'][keep]
-        edges = np.linspace(t.min(), t.max() + 1e-9, N_BLOCKS + 1)
-        block = np.clip(np.searchsorted(edges, t, side='right') - 1, 0, N_BLOCKS - 1)
-        near  = np.min(np.abs(t[:, None] - edges[None, 1:-1]), axis=1) < 1.0
+        block, near = block_ids(units[r]['t'][keep])
         groups = [[(r, keep[(block == b) & ~near])] for b in range(N_BLOCKS)]
     feats = []
     for g in range(len(groups)):
@@ -87,16 +107,8 @@ def fit_eegnet(sig, ends, y, units, train, held, step, cfg, strict):
     dev = torch.device('cuda')
 
     # One tensor per fold: runs concatenated, standardized with training-run statistics.
-    runs = sorted(sig)
-    off, o = {}, 0
-    for r in runs:
-        off[r] = o
-        o += len(sig[r])
     stats = np.concatenate([sig[r][ends[r][0]:ends[r][-1] + 1] for r in train])
-    mean, sd = stats.mean(axis=0), stats.std(axis=0) + 1e-6
-    big = torch.from_numpy(np.concatenate([(sig[r] - mean) / sd for r in runs]).astype(np.float32))
-    big = big.to(dev)
-    gi  = {r: ends[r] + off[r] for r in runs}
+    big, gi = _stacked(sig, ends, *_moments(stats), dev)
 
     # Training and validation points: last training run, or the last part of a single run.
     if len(train) >= 2:
@@ -109,6 +121,7 @@ def fit_eegnet(sig, ends, y, units, train, held, step, cfg, strict):
 
     s_blk = {}
     if strict:
+        assert len(train) == 1, 'strict EEGNet scores with several training runs need --inner'
         j = train[0]
         block, gap = block_ids(units[j]['t'])
         s = np.full(len(block), np.nan)
@@ -129,7 +142,6 @@ def fit_eegnet_inner(sig, ends, y, units, train, held, step, cfg, strict):
     # Inner networks only: out-of-sample scores per group, their mean logit on the held-out run.
     import torch
     dev = torch.device('cuda')
-    runs = sorted(sig)
     groups, extra = _inner_groups(y, units, train, time_blocks=strict)
     extra = {key.replace('{held}', str(held)): v for key, v in extra.items()}
     held_logits, s_blk, rows = [], {}, []
@@ -142,14 +154,7 @@ def fit_eegnet_inner(sig, ends, y, units, train, held, step, cfg, strict):
         tr, va = _inner_split(parts, units)
         stats = np.concatenate([sig[r][ends[r][a]:ends[r][b] + 1]
                                 for r in sorted(fit) for a, b in _segments(fit[r])])
-        mean, sd = stats.mean(axis=0), stats.std(axis=0) + 1e-6
-        off, o = {}, 0
-        for r in runs:
-            off[r] = o
-            o += len(sig[r])
-        big = torch.from_numpy(np.concatenate([(sig[r] - mean) / sd for r in runs])
-                               .astype(np.float32)).to(dev)
-        gi  = {r: ends[r] + off[r] for r in runs}
+        big, gi = _stacked(sig, ends, *_moments(stats), dev)
         model, info = _train_eegnet(big, gi, y, tr, va, step, cfg, dev)
         held_logits.append(_infer(model, big, gi[held], step, cfg['n']))
         for r in sorted(score):
@@ -170,6 +175,23 @@ def fit_eegnet_inner(sig, ends, y, units, train, held, step, cfg, strict):
             'groups': ';'.join('+'.join(str(x) for x in sorted(s)) for s, _ in groups),
             'gpu_mb': round(torch.cuda.max_memory_allocated() / 1e6)}
     return s_held, s_blk, info, extra
+
+
+def _moments(stats):
+    return stats.mean(axis=0), stats.std(axis=0) + 1e-6
+
+
+def _stacked(sig, ends, mean, sd, dev):
+    # Runs standardized and concatenated on the device; window ends on the joint index.
+    import torch
+    runs = sorted(sig)
+    big  = torch.from_numpy(np.concatenate([(sig[r] - mean) / sd for r in runs])
+                            .astype(np.float32)).to(dev)
+    gi, o = {}, 0
+    for r in runs:
+        gi[r] = ends[r] + o
+        o += len(sig[r])
+    return big, gi
 
 
 def _windows(x, ends, step, n):

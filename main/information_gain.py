@@ -1,5 +1,4 @@
 import argparse
-import os
 from pathlib import Path
 
 import numpy as np
@@ -7,15 +6,17 @@ import pandas as pd
 from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
-from reach_or_cue.cli import causal, participants, score_clip
-from reach_or_cue.config import BLOCK_GAP, N_BLOCKS
-from reach_or_cue.evaluation import C_GRID, make_model
+from reach_or_cue.cli import add_dataset_args, add_stage2_args, participants
+from reach_or_cue.config import N_BLOCKS, N_THREADS
+from reach_or_cue.evaluation import C_GRID, block_ids, make_model
 from reach_or_cue.features import F_MRCP, eeg_features
-from reach_or_cue.gain import STRICT, gain_subject, main_mode
+from reach_or_cue.gain import gain_subject, main_mode
 from reach_or_cue.ica import clean, load_cleaner
 from reach_or_cue.inject import inject_onsets
-from reach_or_cue.slots import (C_STAGE2, LABELS, LOADERS, POST_KEYS, PRE_KEYS, block_ids, boot_ci,
-                                flip_p, holm, slot_labels)
+from reach_or_cue.online import flip_p
+from reach_or_cue.runs import load_runs
+from reach_or_cue.slots import LABELS, POST_KEYS, PRE_KEYS, boot_ci, holm, slot_labels
+from reach_or_cue.thapa import eog_features
 from reach_or_cue.timing import N_KNOTS, STATES, TIME_SPEC, make_timing_model
 
 # Signals per dataset; Time is the baseline.
@@ -23,21 +24,13 @@ SIGNALS = {'way':    ('Time', 'EEG', 'EEG-noICA', 'EMG', 'EEG+EMG'),
            'thapa':  ('Time', 'EEG', 'EEG-noICA', 'EOG'),
            'kueper': ('Time', 'EEG', 'EEG-noICA')}
 
-# Threads for the inner C search.
-N_THREADS = int(os.environ.get('SLOT_THREADS', '3'))
-
 
 def main():
     parser = argparse.ArgumentParser(description='Lead-slot information gain of EEG (and EMG, '
                                                  'EOG) over a discrete-time timing model.')
-    parser.add_argument('dataset', choices=('way', 'thapa', 'kueper'))
-    parser.add_argument('data_root')
-    parser.add_argument('--events', help='Thapa events folder or Kueper split.csv')
-    parser.add_argument('--participants')
+    add_dataset_args(parser)
     parser.add_argument('--out', default='slot_out')
     parser.add_argument('--stage', choices=('fit', 'gain', 'summarize'), default='fit')
-    parser.add_argument('--labels', default=None,
-                        help='way: audit or audit_bk; thapa: dataset or audit')
     parser.add_argument('--ica', help='folder holding cleaner_<pid>_<run>.npz')
     parser.add_argument('--signals', help='comma-separated subset of signals')
     parser.add_argument('--keys', help='comma-separated label keys, e.g. -0.50,+0.00,det')
@@ -47,13 +40,9 @@ def main():
     parser.add_argument('--inject', type=float, default=0.0, help='injected amplitude, uV')
     parser.add_argument('--time-clip', action='store_true',
                         help='clip time variables to the training range (diagnostic)')
-    parser.add_argument('--stage2-c', type=float, default=C_STAGE2, help='second-stage C')
-    parser.add_argument('--main-mode', choices=('loose', 'strict'),
-                        help='second-stage main mode (default per dataset)')
+    add_stage2_args(parser)
     parser.add_argument('--causal-sample', action='store_true',
                         help='features at the last sample at or before each grid point')
-    parser.add_argument('--score-clip', action='store_true',
-                        help='clip first-stage scores to the second-stage training range')
     args = parser.parse_args()
 
     out_dir = Path(args.out)
@@ -77,7 +66,7 @@ def fit_subject(args, pid, out_dir):
     ds      = args.dataset
     signals = tuple(args.signals.split(',')) if args.signals else SIGNALS[ds]
     keys    = tuple(args.keys.split(',')) if args.keys else tuple(LABELS)
-    units   = LOADERS[ds](args, pid)
+    units   = load_runs(ds, args.data_root, pid, args.events, args.labels, args.causal_sample)
     runs    = sorted(units)
     print(f'{pid}: loaded runs {runs}', flush=True)
 
@@ -104,23 +93,22 @@ def fit_subject(args, pid, out_dir):
     fixed = {}
     if 'EEG-noICA' in signals:
         fixed['EEG-noICA'] = {r: eeg_features(units[r]['eeg'], units[r]['t'], band=band,
-                                              causal=causal(args)).to_numpy() for r in runs}
+                                              causal=args.causal_sample).to_numpy() for r in runs}
     if 'EMG' in signals or 'EEG+EMG' in signals:
         fixed['EMG'] = {r: units[r]['emg'].to_numpy() for r in runs}
     if 'EOG' in signals:
-        fixed['EOG'] = {r: units[r]['eog'].to_numpy() for r in runs}
+        fixed['EOG'] = {r: eog_features(units[r]['eog'], units[r]['t'], args.causal_sample)
+                        .to_numpy() for r in runs}
 
     timing_src = np.load(Path(args.timing_from) / f'oos_{pid}.npz') if args.timing_from else None
-    strict_keys, strict_models = STRICT[ds]
     c_rows = []
     for held in runs:
         train = [r for r in runs if r != held]
         feats = dict(fixed)
         if 'EEG' in signals or 'EEG+EMG' in signals:
             cleaner = load_cleaner(args.ica, pid, held)
-            eeg = {r: eeg_features(units[r]['eeg'] if cleaner is None else
-                                   clean(units[r]['eeg'], cleaner), units[r]['t'],
-                                   band=band, causal=causal(args)).to_numpy() for r in runs}
+            eeg = {r: eeg_features(clean(units[r]['eeg'], cleaner, units[r]['eog']), units[r]['t'],
+                                   band=band, causal=args.causal_sample).to_numpy() for r in runs}
             feats['EEG'] = eeg
             if 'EEG+EMG' in signals:
                 feats['EEG+EMG'] = {r: np.hstack([eeg[r], fixed['EMG'][r]]) for r in runs}
@@ -150,9 +138,8 @@ def fit_subject(args, pid, out_dir):
                 arrays[f'{name}|{k}|{held}'] = _decision(m, X[held]).astype(np.float32)
                 c_rows.append({'pid': pid, 'held': held, 'key': k, 'model': name, 'c': c,
                                'inner': inner})
-                if k in strict_keys and (strict_models is None or name in strict_models):
-                    for r, s in _strict_scores(X, y, train, units, build, c).items():
-                        arrays[f'blk|{name}|{k}|{held}|{r}'] = s.astype(np.float32)
+                for r, s in _strict_scores(X, y, train, units, build, c).items():
+                    arrays[f'blk|{name}|{k}|{held}|{r}'] = s.astype(np.float32)
         print(f'  {pid} {held}: done', flush=True)
 
     np.savez_compressed(out_dir / f'oos_{pid}.npz', **arrays)
@@ -165,7 +152,7 @@ def summarize(args, pids, out_dir):
     gain = pd.concat([pd.read_csv(out_dir / f'gain_{p}.csv', dtype={'key': str}) for p in pids],
                      ignore_index=True)
     gain.to_csv(out_dir / 'gain_folds.csv', index=False)
-    if score_clip(args):
+    if args.score_clip:
         pd.concat([pd.read_csv(out_dir / f'clip_{p}.csv', dtype={'key': str}) for p in pids],
                   ignore_index=True).to_csv(out_dir / 'clip_folds.csv', index=False)
     lab_files = [out_dir / f'labels_{p}.csv' for p in pids]
@@ -255,11 +242,8 @@ def _inner_groups(X, y, train, units):
         return Xs, ys, g
     r    = train[0]
     keep = y[r] >= 0
-    t    = units[r]['t'][keep]
-    edges = np.linspace(t.min(), t.max() + 1e-9, N_BLOCKS + 1)
-    block = np.clip(np.searchsorted(edges, t, side='right') - 1, 0, N_BLOCKS - 1)
-    near  = np.min(np.abs(t[:, None] - edges[None, 1:-1]), axis=1) < BLOCK_GAP / 2
-    idx   = np.flatnonzero(keep)[~near]
+    block, near = block_ids(units[r]['t'][keep])
+    idx  = np.flatnonzero(keep)[~near]
     return _rows(X[r], idx), y[r][idx].astype(int), block[~near]
 
 

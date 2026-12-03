@@ -7,15 +7,15 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from reach_or_cue.config import MIN_RT, WINDOWS
 from reach_or_cue.online import detect_events
 from reach_or_cue.way import load_lifts
 
 # Participants: the failing one, then two contrasts.
 PIDS = (7, 1, 3)
 
-# Windows.
-SPAN = (-3.0, 3.0) # s around LED
-WIN  = (1.0, 0.15) # s, window B around hand start
+# Scores shown around the LED.
+SPAN = (-3.0, 3.0) # s
 
 
 def main():
@@ -37,10 +37,10 @@ def main():
             t, s = z[f't|{run}'], z[f'Time|{run}']
             th   = float(thr.loc[run, 'threshold'])
             trig = detect_events(t, s, th)
-            e    = ev[(ev['run'] == run) & ev['hand_start'].notna() & (ev['rt'] >= 0.1)]
+            e    = ev[(ev['run'] == run) & ev['hand_start'].notna() & (ev['rt'] >= MIN_RT)]
             for x in e.itertuples():
                 at = lambda tt: float(np.interp(tt, t, s))
-                lo, hi = x.hand_start - WIN[0], x.hand_start + WIN[1]
+                lo, hi = x.hand_start - WINDOWS['B'][0], x.hand_start + WINDOWS['B'][1]
                 inwin  = trig[(trig >= lo) & (trig <= hi)]
                 before = trig[(trig < lo) & (trig >= lo - 1.0)]
                 sel    = (t >= lo) & (t <= hi)

@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from reach_or_cue.config import MIN_RT, PARTICIPANTS
 from reach_or_cue.online import ols_slope, tobit
 
 # Detector checked.
@@ -22,11 +23,11 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     on = pd.read_csv(args.onsets)
     rows, trials = [], []
-    for pid in range(1, 13):
+    for pid in PARTICIPANTS['way']:
         st = pd.read_csv(online / f'slope_trials_P{pid}.csv')
         st = st[st['features'] == DET].reset_index(drop=True)
         lf = pd.read_csv(online / f'lifts_P{pid}.csv')
-        lf = lf[lf['hand_start'].notna() & (lf['rt'] >= 0.1)].reset_index(drop=True)
+        lf = lf[lf['hand_start'].notna() & (lf['rt'] >= MIN_RT)].reset_index(drop=True)
         assert np.allclose(lf['rt'], st['rt'])
         o = on[on['pid'] == pid]
         j = [int(np.argmin(np.abs(o['led'].to_numpy() - x) + 1e3 * (o['run'].to_numpy() != r)))

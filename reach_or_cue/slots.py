@@ -1,18 +1,8 @@
-from pathlib import Path
-
 import numpy as np
-import pandas as pd
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 
-from . import kueper, thapa
-from .cli import causal
-from .config import BLOCK_GAP, MIN_RT, N_BLOCKS, STEP
-from .features import emg_features
-from .online import sign_flip_p
-from .timing import time_since, time_since_on
-from .way import label_times as way_label_times
-from .way import load_led_off, load_lifts, load_series, select_test_runs
+from .config import STEP
 
 # Lead slots.
 U_PRE  = (-1.0, -0.75, -0.5, -0.3, -0.2, -0.1, 0.0) # s
@@ -77,8 +67,7 @@ def risk_segments(t, moves, t_end, extra=(), drop_at=()):
         kk = np.searchsorted(m_lo, ts, side='right')
         inside = kk > 0 and ts < m_hi[kk - 1]
         status[kk - 1 if inside else kk] = 'drop'
-    return {'seg': seg, 'status': status, 'end': s_end, 'onset': onset,
-            'm_lo': m_lo, 'm_hi': m_hi}
+    return {'seg': seg, 'status': status, 'end': s_end, 'onset': onset}
 
 
 def slot_labels(t, moves, rs, u, slot=SLOT):
@@ -191,107 +180,3 @@ def holm(p):
         run    = max(run, min(1.0, (len(ok) - rank) * p[i]))
         out[i] = run
     return out
-
-
-def flip_p(d, n=200000, seed=0):
-    d = np.asarray(d, float)
-    d = d[np.isfinite(d)]
-    if len(d) == 0:
-        return np.nan
-    if len(d) <= 16:
-        return sign_flip_p(d)
-    rng   = np.random.default_rng(seed)
-    signs = rng.choice((-1, 1), size=(n, len(d)))
-    return float(np.mean(np.abs((signs * d).mean(axis=1)) >= abs(d.mean()) - 1e-12))
-
-
-def block_ids(t):
-    # Four equal blocks over the full grid of a run; points near inner edges are gaps.
-    edges = np.linspace(t.min(), t.max() + 1e-9, N_BLOCKS + 1)
-    block = np.clip(np.searchsorted(edges, t, side='right') - 1, 0, N_BLOCKS - 1)
-    gap   = np.min(np.abs(t[:, None] - edges[None, 1:-1]), axis=1) < BLOCK_GAP / 2
-    return block, gap
-
-
-def load_way(args, pid):
-    pdir      = Path(args.data_root) / f'P{pid}'
-    events    = load_lifts(pdir, pid, args.labels or 'audit')
-    test_runs = select_test_runs(load_lifts(pdir, pid))
-    leds      = load_led_off(pdir, pid)
-    units = {}
-    for run in sorted(int(r) for r in events['run'].unique() if r not in test_runs):
-        series   = load_series(pdir, pid, run)
-        duration = min(len(series['eeg']['sig']) / series['eeg']['fs'],
-                       len(series['emg']['sig']) / series['emg']['fs'])
-        ev  = events[events['run'] == run].sort_values('led_on').reset_index(drop=True)
-        led = leds[leds['run'] == run]
-        t, _ = way_label_times(duration, ev, 'all')
-        tf_led, state = time_since_on(t, led['led_on'], led['led_off'])
-        timef = pd.DataFrame({'tf_led_on': state, 'tf_led': tf_led,
-                              'tf_ledoff': time_since(t, led['led_off'], 0.0)})
-        start = ev['hand_start']
-        if 'hand_start_dataset' in ev:
-            start = start.fillna(np.minimum(ev['led_on'], ev['hand_start_dataset']))
-        valid = (ev['hand_start'].notna() & (ev['rt'] >= MIN_RT)).to_numpy()
-        moves = {'start': start.to_numpy(), 'onset': ev['hand_start'].to_numpy(),
-                 'hi': (ev['hand_stop'] + AFTER).to_numpy(), 'valid': valid,
-                 'drop': np.zeros(len(ev), bool)}
-        units[run] = {'t': t, 'time': timef, 'eeg': series['eeg'], 'moves': moves,
-                      'rs': risk_segments(t, moves, duration),
-                      'emg': emg_features(series['emg'], t, causal(args)), 'eog': None,
-                      't_onsets': moves['onset'][valid]}
-    return units
-
-
-def load_thapa(args, pid):
-    ev_all = pd.read_csv(Path(args.events) / f'events_sub{pid:02d}.csv')
-    if args.labels == 'audit':
-        ev_all = thapa.audit_labels(ev_all)
-    units = {}
-    for (ses, run), ev in ev_all.groupby(['ses', 'run']):
-        ev = ev.sort_values('tone').reset_index(drop=True)
-        d  = thapa.load_run(Path(args.data_root), pid, ses, run)
-        t, _ = thapa.label_times(d['duration'], ev, 'all')
-        tf_tone, state = time_since_on(t, ev['tone'], ev['end'])
-        timef = pd.DataFrame({'tf_cue': state, 'tf_tone': tf_tone,
-                              'tf_end': time_since(t, ev['end'], 0.0)})
-        valid = ev['valid'].to_numpy(bool)
-        start = np.where(valid, ev['onset'], np.fmin(ev['tone'], ev['onset']))
-        nxt   = np.r_[ev['tone'].to_numpy()[1:], np.inf]
-        found = ev['ret_found'].astype(bool).to_numpy()
-        hi    = np.where(found, np.fmax(ev['end'], ev['ret_end'] + AFTER),
-                         np.fmax(ev['end'], nxt - thapa.NO_RETURN_END))
-        moves = {'start': start, 'onset': ev['onset'].to_numpy(), 'hi': hi, 'valid': valid,
-                 'drop': np.zeros(len(ev), bool)}
-        units[int(run)] = {'t': t, 'time': timef, 'eeg': d['eeg'], 'moves': moves,
-                           'rs': risk_segments(t, moves, d['duration']), 'emg': None,
-                           'eog': thapa.eog_features(d['eog'], t, causal(args)),
-                           't_onsets': moves['onset'][valid]}
-    return units
-
-
-def load_kueper(args, pid):
-    split = pd.read_csv(args.events)
-    dev   = split[(split['participant'] == pid) & (split['split'] == 'dev')]
-    units = {}
-    for r in dev.itertuples():
-        d  = kueper.load_set(Path(args.data_root), r.file)
-        mk = d['markers']
-        mv = kueper.movements(mk, 's22')
-        t, _ = kueper.label_times(d['duration'], mv, mk)
-        timef = pd.DataFrame({'tf_push': kueper.since_push(t, mk)})
-        start = np.fmin(mv['onset'].fillna(mv['s22']), mv['s22']).to_numpy()
-        stop  = mv['push'].fillna(mv['s22'] + kueper.NO_PUSH).to_numpy()
-        valid = mv['valid'].to_numpy(bool)
-        moves = {'start': start, 'onset': mv['onset'].to_numpy(), 'hi': stop + AFTER,
-                 'valid': valid, 'drop': mv['error'].to_numpy(bool)}
-        extra = [(x + kueper.EXTRA_SPAN[0], x + kueper.EXTRA_SPAN[1])
-                 for x in kueper._times(mk, kueper.EXTRA)]
-        rs = risk_segments(t, moves, d['duration'], extra, kueper._times(mk, kueper.ERROR))
-        units[int(r.set)] = {'t': t, 'time': timef, 'eeg': d['eeg'], 'moves': moves, 'rs': rs,
-                             'emg': None, 'eog': None, 't_onsets': moves['onset'][valid]}
-    return units
-
-
-# Loaders: one unit per dev run with grid, time features, raw EEG, movements and risk segments.
-LOADERS = {'way': load_way, 'thapa': load_thapa, 'kueper': load_kueper}

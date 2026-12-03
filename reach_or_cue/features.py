@@ -55,27 +55,11 @@ def eeg_band_power(eeg_car, fs, names, channels=ERD_CHANNELS):
 
 
 def series_features(series, t_dec, region='central'):
-    eeg, emg = series['eeg'], series['emg']
-    mrcp_ch, erd_ch = EEG_REGIONS[region]
-    mrcp, mrcp_names, eeg_car = eeg_mrcp(eeg['sig'], eeg['fs'], eeg['names'], mrcp_ch)
-    power, power_cols = eeg_band_power(eeg_car, eeg['fs'], eeg['names'], erd_ch)
-    env_log = np.log(emg_envelope(emg['sig'], emg['fs']))
-
-    # MRCP amplitude at lags.
-    blocks, cols = [], []
-    for lag in MRCP_LAGS:
-        blocks.append(sample_at(mrcp, eeg['fs'], t_dec - lag))
-        cols += [f'eeg_mrcp_{n}_lag{int(lag * 1000)}' for n in mrcp_names]
-
-    # ERD band power.
-    blocks.append(sample_at(power, eeg['fs'], t_dec))
-    cols += power_cols
-
-    # EMG envelope at lags.
-    for lag in EMG_LAGS:
-        blocks.append(sample_at(env_log, emg['fs'], t_dec - lag))
-        cols += [f'emg_{n}_lag{int(lag * 1000)}' for n in emg['names']]
-    return pd.DataFrame(np.hstack(blocks), columns=cols)
+    # EEG then EMG columns as one block.
+    eeg = eeg_features(series['eeg'], t_dec, region)
+    emg = emg_features(series['emg'], t_dec)
+    return pd.DataFrame(np.hstack([eeg.to_numpy(), emg.to_numpy()]),
+                        columns=[*eeg.columns, *emg.columns])
 
 
 def eeg_features(eeg, t_dec, region='central', band=F_MRCP, causal=False):

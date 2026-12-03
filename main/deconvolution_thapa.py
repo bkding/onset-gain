@@ -8,13 +8,14 @@ import numpy as np
 import pandas as pd
 import scipy.signal
 
+from reach_or_cue.config import PARTICIPANTS
 from reach_or_cue.deconvolution import (CHANNELS, EEG_FS, EXCL_SPAN, FIR, KERNEL_BASE, MAIN,
                                         SCORE_FS, SIM_PASS, SIM_R2, center, collinearity, condition,
                                         design, fir_lags, kernels, logit, prepare, shares,
                                         simulate_scores, split_row, split_shares)
 from reach_or_cue.features import F_MRCP, causal_filter, channel_index
 from reach_or_cue.ica import clean, load_cleaner
-from reach_or_cue.online import sign_flip_p
+from reach_or_cue.online import flip_p
 from reach_or_cue.thapa import CUE_ONSET, WARMUP, load_run
 
 # FIR windows: start tone, onset, and nuisance events (s).
@@ -34,7 +35,7 @@ def main():
                                                  'and onset-locked parts.')
     parser.add_argument('data_root', help='extracted BIDS folder')
     parser.add_argument('online_dir', help='folder holding scores_P#.npz and lifts_P#.csv')
-    parser.add_argument('--subjects', default=','.join(str(s) for s in range(1, 24)))
+    parser.add_argument('--subjects', default=','.join(str(s) for s in PARTICIPANTS['thapa']))
     parser.add_argument('--out', default='thapa_deconvolution_out')
     parser.add_argument('--stage', choices=('fit', 'summarize'), default='fit')
     parser.add_argument('--way', help='WAY shares_split.csv for the side-by-side table')
@@ -157,7 +158,7 @@ def summarize(subs, out_dir, way):
                 d = g[name].to_numpy()
                 tests.append({'signal': key, 'subset': subset, 'quantity': name, 'role': role,
                               'n': len(d), 'mean': d.mean(), 'n_positive': int((d > 0).sum()),
-                              'p_two_sided': _flip_p(d)})
+                              'p_two_sided': flip_p(d)})
     tests = pd.DataFrame(tests)
     tests.to_csv(out_dir / 'tests_split.csv', index=False)
 
@@ -201,14 +202,6 @@ def _eeg_channels(eeg):
     first = int(round(WARMUP * fs))
     keep  = np.arange(first, len(x), step)
     return x[keep], keep / fs
-
-
-def _flip_p(d, n=200000, seed=0):
-    if len(d) <= 16:
-        return sign_flip_p(d)
-    rng   = np.random.default_rng(seed)
-    signs = rng.choice((-1, 1), size=(n, len(d)))
-    return float(np.mean(np.abs((signs * d).mean(axis=1)) >= abs(d.mean()) - 1e-12))
 
 
 def _plot_kernels(subs, ident, out_dir):

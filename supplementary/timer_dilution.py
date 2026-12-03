@@ -3,9 +3,10 @@ from pathlib import Path
 
 import pandas as pd
 
+from reach_or_cue.config import TARGET_FP
+
 # Fixed-delay timer per dataset.
 DETECTORS = {'WAY': 'Cue timer', 'Thapa': 'Cue timer', 'Kueper': 'Timer after last movement'}
-TARGET_FP = 1.0 # per min
 
 
 def main():

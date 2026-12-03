@@ -7,9 +7,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-# Feature sets.
-FEATURES = ('EMG', 'EEG', 'EEG+EMG')
-LABELS   = {'EMG': 'EMG', 'EEG': 'EEG', 'EEG+EMG': 'Fusion'}
+from reach_or_cue.config import FEATURE_SETS
+
+# Feature set labels.
+LABELS = {'EMG': 'EMG', 'EEG': 'EEG', 'EEG+EMG': 'Fusion'}
 
 # Series types: label, color, marker, x offset.
 GROUPS = {'weight': ('Weight series (1–3 s gaps)', '#2a78d6', 'o', -0.12),
@@ -51,7 +52,7 @@ def main():
             # Fold AUCs and group means.
             for stype, (name, color, marker, dx) in GROUPS.items():
                 g = sub[sub['series_type'] == stype]
-                for i, fset in enumerate(FEATURES):
+                for i, fset in enumerate(FEATURE_SETS):
                     y = g.loc[g['features'] == fset, 'auc'].to_numpy()
                     ax.scatter(np.full(len(y), i + dx), y, s=40, color=color, marker=marker,
                                edgecolor='none', alpha=0.85, zorder=3,
@@ -61,8 +62,8 @@ def main():
 
             # Reference line and axes.
             ax.axhline(0.5, color=INK_2, lw=1, ls=(0, (3, 3)), zorder=1)
-            ax.set_xticks(range(len(FEATURES)), [LABELS[f] for f in FEATURES], color=INK)
-            ax.set_xlim(-0.5, len(FEATURES) - 0.5)
+            ax.set_xticks(range(len(FEATURE_SETS)), [LABELS[f] for f in FEATURE_SETS], color=INK)
+            ax.set_xlim(-0.5, len(FEATURE_SETS) - 0.5)
             ax.set_ylim(0.38, 1.0)
             ax.set_title(f'P{pid} · {row_title}' if n_sub == 1 else f'P{pid}', color=INK,
                          fontsize=10, loc='left')

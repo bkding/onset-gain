@@ -11,7 +11,7 @@ import pandas as pd
 import scipy.io
 
 from reach_or_cue.config import MIN_RT
-from reach_or_cue.way import mat_field, load_lifts, load_mat, load_series, select_test_runs
+from reach_or_cue.way import lift_table, load_series, split_runs
 from reach_or_cue.features import emg_envelope, sample_at
 from reach_or_cue.onsets import (EMG_SD, EPOCH, FS_EP, ORIG_THR, emg_onset, onset_audit,
                                  original_onset, wrist_speed)
@@ -70,10 +70,9 @@ def main():
 
 
 def label_participant(pdir, pid, zpath):
-    lifts     = _all_lifts(pdir, pid)
-    test_runs = select_test_runs(load_lifts(pdir, pid))
-    runs      = sorted(int(r) for r in lifts['run'].unique() if r not in test_runs)
-    t_ep      = np.arange(EPOCH[0], EPOCH[1], 1 / FS_EP)
+    lifts = _all_lifts(pdir, pid)
+    runs, test_runs = split_runs(lifts)
+    t_ep = np.arange(EPOCH[0], EPOCH[1], 1 / FS_EP)
     rows = []
     for run in runs:
         ev     = lifts[lifts['run'] == run].sort_values('lift')
@@ -209,12 +208,9 @@ def validate(t, out_dir):
 
 
 def _all_lifts(pdir, pid):
-    p     = mat_field(load_mat(pdir / f'P{pid}_AllLifts.mat'), 'P')
-    col   = {str(c): i for i, c in enumerate(np.atleast_1d(mat_field(p, 'ColNames')))}
-    lifts = np.asarray(mat_field(p, 'AllLifts'), dtype=float)
+    lifts, col, t0 = lift_table(pdir, pid)
 
     # Series clock and window clock.
-    t0 = lifts[:, col['StartTime']] - lifts[:, col['LEDOn']]
     touch = lifts[:, col['tFirstDigitTouch']]
     touch = np.where(np.isnan(touch), lifts[:, col['tLiftOff']], touch)
     return pd.DataFrame({'run': lifts[:, col['Run']].astype(int),

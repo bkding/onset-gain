@@ -9,6 +9,7 @@ import scipy.signal
 
 from .config import MIN_RT, PRE_ONSET, STEP
 from .features import F_MRCP, MRCP_LAGS, causal_filter, sample_at
+from .intervals import inside, merge
 
 # Recording.
 FS           = 250.0 # Hz, common rate
@@ -64,7 +65,7 @@ def load_run(root, sub, ses, run):
             'eog': {'sig': np.column_stack([eog[a] - eog[b] for a, b in EOG_PAIRS.values()]),
                     'fs': FS, 'names': list(EOG_PAIRS)},
             'acc': {'sig': acc, 'fs': FS, 'names': list(ACC_CHANNELS)},
-            'fs_native': fs, 'duration': len(eeg) / FS}
+            'duration': len(eeg) / FS}
 
 
 def load_events(table, sub, ses, mat_run):
@@ -78,20 +79,19 @@ def load_events(table, sub, ses, mat_run):
                        'discard':  t['TrialDiscardIndex'].to_numpy() == 1,
                        'manual':   t['AccDetectionFlag'].to_numpy() == 1,
                        'target':   t['TgtID'].to_numpy()})
-    ev['rt'] = ev['onset'] - ev['tone']
-    ev['false_start'] = ~ev['discard'] & (ev['rt'] < MIN_RT)
-    ev['valid'] = ~ev['discard'] & ~ev['false_start'] & ev['onset'].notna()
-    return ev.sort_values('tone').reset_index(drop=True)
+    return _validity(ev).sort_values('tone').reset_index(drop=True)
+
+
+def read_events(events_dir, sub, labels='dataset'):
+    ev = pd.read_csv(Path(events_dir) / f'events_sub{sub:02d}.csv')
+    return audit_labels(ev) if labels == 'audit' else ev
 
 
 def audit_labels(ev):
     # Audit onsets as labels; trials without an audit are excluded like discarded ones.
     ev = ev.copy()
-    ev['onset']       = ev['audit_onset']
-    ev['rt']          = ev['onset'] - ev['tone']
-    ev['false_start'] = ~ev['discard'] & (ev['rt'] < MIN_RT)
-    ev['valid']       = ~ev['discard'] & ~ev['false_start'] & ev['onset'].notna()
-    return ev
+    ev['onset'] = ev['audit_onset']
+    return _validity(ev)
 
 
 def motion_masks(ev, before=MASK_BEFORE, returns=True):
@@ -108,7 +108,7 @@ def motion_masks(ev, before=MASK_BEFORE, returns=True):
         else:
             lo.append(e.end)
             hi.append(n - NO_RETURN_END)
-    return _merge(np.array(lo), np.array(hi))
+    return merge(np.array(lo), np.array(hi))
 
 
 def label_times(duration, ev, rest_mode, keep=None):
@@ -118,7 +118,7 @@ def label_times(duration, ev, rest_mode, keep=None):
     for onset in ev.loc[use, 'onset']:
         label[(t >= onset - PRE_ONSET) & (t < onset)] = 1
     lo, hi = motion_masks(ev)
-    free   = ~_inside(t, lo, hi)
+    free   = ~inside(t, lo, hi)
     if rest_mode == 'all':
         label[free & (label == -1)] = 0
         return t, label
@@ -137,7 +137,7 @@ def prep_windows(ev, t, pre, post, keep=None, returns=True):
     lo, hi = motion_masks(ev, before=pre, returns=returns)
     hs     = np.sort(ev.loc[use, 'onset'].to_numpy())
     return {'m_lo': lo, 'm_hi': hi, 'hs': hs, 'w_lo': hs - pre, 'w_hi': hs + post,
-            'free_min': (~_inside(t, lo, hi)).sum() * STEP / 60}
+            'free_min': (~inside(t, lo, hi)).sum() * STEP / 60}
 
 
 def cue_state(t, ev):
@@ -155,6 +155,13 @@ def eog_features(eog, t, causal=False):
     return pd.DataFrame(np.hstack(blocks), columns=cols)
 
 
+def _validity(ev):
+    ev['rt']          = ev['onset'] - ev['tone']
+    ev['false_start'] = ~ev['discard'] & (ev['rt'] < MIN_RT)
+    ev['valid']       = ~ev['discard'] & ~ev['false_start'] & ev['onset'].notna()
+    return ev
+
+
 def _header(stem, tmp):
     # Header copy pointing at the BIDS data and marker files when it names other files.
     vhdr = Path(f'{stem}_eeg.vhdr')
@@ -168,22 +175,3 @@ def _header(stem, tmp):
     out = Path(tmp) / vhdr.name
     out.write_text(text, encoding='latin-1')
     return str(out)
-
-
-def _merge(lo, hi):
-    order = np.argsort(lo)
-    m_lo, m_hi = [], []
-    for a, b in zip(lo[order], hi[order]):
-        if m_lo and a <= m_hi[-1]:
-            m_hi[-1] = max(m_hi[-1], b)
-        else:
-            m_lo.append(a)
-            m_hi.append(b)
-    return np.array(m_lo), np.array(m_hi)
-
-
-def _inside(x, lo, hi):
-    if len(lo) == 0 or len(x) == 0:
-        return np.zeros(len(x), bool)
-    j = np.searchsorted(lo, x, side='right') - 1
-    return (j >= 0) & (x < hi[np.clip(j, 0, None)])

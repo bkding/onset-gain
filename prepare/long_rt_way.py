@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import scipy.signal
 
+from reach_or_cue.config import MIN_RT
 from reach_or_cue.way import load_series
 from reach_or_cue.features import emg_envelope, sample_at
 from reach_or_cue.onsets import EMG_SD, EPOCH, FS_EP, emg_onset
@@ -32,7 +33,6 @@ SPEED_SD     = 5.0  # baseline SDs
 # Colors.
 INK     = '#0b0b0b'
 INK_2   = '#52514e'
-GRID    = '#e4e3df'
 SURFACE = '#fcfcfb'
 C_HS    = '#2a78d6'
 C_TRIG  = '#d6402a'
@@ -73,7 +73,7 @@ def check_participant(pdir, pid, online_dir):
         series = load_series(pdir, pid, run)
         speed  = _hand_speed(series['kin'])
         emg    = np.log(emg_envelope(series['emg']['sig'], series['emg']['fs']))
-        ev     = lifts[(lifts['run'] == run) & (lifts['rt'] >= 0.1)].sort_values('led_on')
+        ev     = lifts[(lifts['run'] == run) & (lifts['rt'] >= MIN_RT)].sort_values('led_on')
         tr     = trig[trig['run'] == run]
         assert np.allclose(ev['rt'].to_numpy(), tr['rt'].to_numpy())
 

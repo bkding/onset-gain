@@ -29,8 +29,9 @@ EEG_FS   = 50.0 # Hz
 # Excluded trials: span dropped from the cue to after the movement.
 EXCL_SPAN = (-0.5, 1.0) # s
 
-# Kernel baseline for display.
-KERNEL_BASE = 0.25 # s, first part of each FIR window
+# Kernel baseline for display, and the mean amplitude around onset.
+KERNEL_BASE = 0.25          # s, first part of each FIR window
+AMP_SPAN    = (-0.2, 0.15)  # s
 
 # Simulated scores.
 SIM_REPS  = 20

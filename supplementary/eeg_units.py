@@ -7,7 +7,8 @@ import pandas as pd
 import scipy.signal
 
 from reach_or_cue import kueper, thapa
-from reach_or_cue.way import load_lifts, load_series, select_test_runs
+from reach_or_cue.config import PARTICIPANTS
+from reach_or_cue.way import load_lifts, load_series, split_runs
 
 # Bands for amplitude summaries.
 BANDS = {'raw': None, '0.05-5 Hz': (0.05, 5.0), '1-40 Hz': (1.0, 40.0), '8-12 Hz': (8.0, 12.0)}
@@ -29,10 +30,9 @@ def main():
     rows = []
 
     # WAY: first dev series of each participant, values as stored.
-    for pid in range(1, 13):
+    for pid in PARTICIPANTS['way']:
         pdir = Path(args.way_data) / f'P{pid}'
-        ev   = load_lifts(pdir, pid)
-        run  = min(int(r) for r in ev['run'].unique() if r not in select_test_runs(ev))
+        run  = split_runs(load_lifts(pdir, pid))[0][0]
         eeg  = load_series(pdir, pid, run)['eeg']
         x    = eeg['sig']
         step = np.unique(np.abs(np.diff(np.unique(x[:50000, 13]))))[:1]
@@ -42,7 +42,7 @@ def main():
 
     # Thapa: first dev run per subject, microvolts from the BrainVision header, average reference.
     split = pd.read_csv(args.thapa_events)
-    for sub in range(1, 24):
+    for sub in PARTICIPANTS['thapa']:
         s = split[split['sub'] == sub].sort_values(['ses', 'run']).iloc[0]
         d = thapa.load_run(Path(args.thapa_data), sub, int(s['ses']), int(s['run']))
         hdr = Path(f'{thapa.run_stem(args.thapa_data, sub, int(s["ses"]), int(s["run"]))}_eeg.vhdr')

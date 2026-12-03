@@ -30,6 +30,10 @@ FS_EP   = 100.0       # Hz
 EMG_SD  = 5.0         # baseline SDs of log envelope
 SUSTAIN = 0.05        # s above threshold to count as onset
 
+# Accelerometer jerk: rate of change of the low-passed acceleration.
+F_ACC  = 10.0 # Hz, zero-phase low-pass, offline labels only
+SMOOTH = 0.05 # s, centred moving average
+
 
 def wrist_position(kin):
     cols = {}
@@ -41,12 +45,7 @@ def wrist_position(kin):
 
 
 def wrist_speed(kin):
-    cols = {}
-    for i, n in enumerate(kin['names']):
-        m = re.match(r'P([xyz])(\d+)\b', n)
-        if m and m.group(2) == WRIST:
-            cols[m.group(1)] = i
-    pos = kin['sig'][:, [cols['x'], cols['y'], cols['z']]]
+    pos = wrist_position(kin)
     d   = np.vstack([np.zeros((1, 3)), np.diff(pos, axis=0)])
     vel = scipy.signal.savgol_filter(d, SG_WIN, SG_ORDER, axis=0) * kin['fs']
     return np.linalg.norm(vel, axis=1)
@@ -143,3 +142,15 @@ def emg_onset(t, above):
     run = np.convolve(above.astype(int), np.ones(n, int), mode='valid') == n
     idx = np.flatnonzero(run & (t[:len(run)] >= 0))
     return float(t[idx[0]]) if len(idx) else np.nan
+
+
+def lowpass_acc(acc, fs):
+    return scipy.signal.sosfiltfilt(scipy.signal.butter(4, F_ACC, fs=fs, output='sos'), acc,
+                                    axis=0)
+
+
+def jerk(a, fs):
+    # Jerk magnitude of the low-passed acceleration, centred moving average.
+    j = np.r_[0.0, np.linalg.norm(np.diff(a, axis=0), axis=1)] * fs
+    k = int(round(SMOOTH * fs))
+    return np.convolve(j, np.ones(k) / k, mode='same')

@@ -8,7 +8,7 @@ from sklearn.metrics import roc_auc_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from .config import WEIGHT_BLOCK, FEATURE_SETS
+from .config import BLOCK_GAP, FEATURE_SETS, N_BLOCKS, WEIGHT_BLOCK
 
 # Regularization grid.
 C_GRID = (1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0)
@@ -29,34 +29,43 @@ def make_model(c):
     )
 
 
-def select_c(train, cols):
-    # Mean inner leave-one-series-out AUC per C.
+def select_c(train, cols=None, group='run', build=make_model):
+    # Mean inner AUC per C over held-out groups: series, or blocks of a single series.
     inner = []
     for c in C_GRID:
         aucs = []
-        for held in sorted(train['run'].unique()):
-            fit, val = train[train['run'] != held], train[train['run'] == held]
-            if val['label'].nunique() < 2:
+        for g in sorted(train[group].unique()):
+            fit, val = train[train[group] != g], train[train[group] == g]
+            if val['label'].nunique() < 2 or fit['label'].nunique() < 2:
                 continue
-            model = make_model(c).fit(fit[cols], fit['label'])
-            aucs.append(roc_auc_score(val['label'], model.predict_proba(val[cols])[:, 1]))
-        inner.append(np.mean(aucs))
-    return C_GRID[int(np.argmax(inner))], float(np.max(inner))
+            Xf, Xv = (fit, val) if cols is None else (fit[cols], val[cols])
+            model  = build(c).fit(Xf, fit['label'])
+            aucs.append(roc_auc_score(val['label'], model.predict_proba(Xv)[:, 1]))
+        inner.append(np.mean(aucs) if aucs else np.nan)
+    k = int(np.nanargmax(inner))
+    return C_GRID[k], float(inner[k])
+
+
+def block_ids(t):
+    # Four equal blocks over the full grid of a run; points near inner edges are gaps.
+    edges = np.linspace(t.min(), t.max() + 1e-9, N_BLOCKS + 1)
+    block = np.clip(np.searchsorted(edges, t, side='right') - 1, 0, N_BLOCKS - 1)
+    gap   = np.min(np.abs(t[:, None] - edges[None, 1:-1]), axis=1) < BLOCK_GAP / 2
+    return block, gap
 
 
 def cross_validate(pid, windows, test_runs, held_only=None):
     # Feature columns per set.
-    dev  = windows[windows['split'] == 'dev']
     cols = {
-        'EMG': [c for c in dev.columns if c.startswith('emg_')],
-        'EEG': [c for c in dev.columns if c.startswith('eeg_')],
+        'EMG': [c for c in windows.columns if c.startswith('emg_')],
+        'EEG': [c for c in windows.columns if c.startswith('eeg_')],
     }
     cols['EEG+EMG'] = cols['EEG'] + cols['EMG']
 
     # Outer leave-one-series-out folds.
     rows = []
-    for held in sorted(dev['run'].unique()):
-        train, val = dev[dev['run'] != held], dev[dev['run'] == held]
+    for held in sorted(windows['run'].unique()):
+        train, val = windows[windows['run'] != held], windows[windows['run'] == held]
         if val['label'].nunique() < 2 or (held_only is not None and held != held_only):
             continue
         for fset in FEATURE_SETS:

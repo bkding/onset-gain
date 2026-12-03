@@ -7,11 +7,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from reach_or_cue.config import FEATURE_SETS
 from reach_or_cue.online import sign_flip_p
 
-# Feature sets.
-FEATURES = ('EMG', 'EEG', 'EEG+EMG')
-LABELS   = {'EMG': 'EMG', 'EEG': 'EEG', 'EEG+EMG': 'Fusion'}
+# Feature set labels.
+LABELS = {'EMG': 'EMG', 'EEG': 'EEG', 'EEG+EMG': 'Fusion'}
 
 # Series types: label, color, marker, x offset.
 GROUPS = {'weight': ('Weight series (1–3 s gaps)', '#2a78d6', 'o', -0.17),
@@ -38,7 +38,7 @@ def main():
         subj = (folds[key].groupby(['participant', 'series_type', 'features'])['auc'].mean()
                 .unstack('series_type'))
         n    = subj.index.get_level_values('participant').nunique()
-        for i, fset in enumerate(FEATURES):
+        for i, fset in enumerate(FEATURE_SETS):
             s = subj.xs(fset, level='features')
 
             # Participant pairs and group means.
@@ -63,8 +63,8 @@ def main():
 
         # Reference line and axes.
         ax.axhline(0.5, color=INK_2, lw=1, ls=(0, (3, 3)), zorder=0)
-        ax.set_xticks(range(len(FEATURES)), [LABELS[f] for f in FEATURES], color=INK)
-        ax.set_xlim(-0.5, len(FEATURES) - 0.5)
+        ax.set_xticks(range(len(FEATURE_SETS)), [LABELS[f] for f in FEATURE_SETS], color=INK)
+        ax.set_xlim(-0.5, len(FEATURE_SETS) - 0.5)
         ax.set_ylim(0.38, 1.08)
         ax.set_yticks(np.arange(0.4, 1.01, 0.1))
         ax.set_title(f'{title} (n = {n})', color=INK, fontsize=10, loc='left', pad=24)

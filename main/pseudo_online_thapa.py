@@ -7,14 +7,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from reach_or_cue.config import BLOCK_GAP, MAIN_WINDOW, N_BLOCKS, TARGET_FP, WINDOWS
-from reach_or_cue.evaluation import make_model
+from reach_or_cue.config import MAIN_WINDOW, PARTICIPANTS, TARGET_FP, WINDOWS
 from reach_or_cue.features import eeg_features
-from reach_or_cue.online import (N_RANDOM, choose_threshold, detect_events, first_triggers,
-                                 fit_score, random_events, score_all, score_events, sign_flip_p,
-                                 timer_delay)
-from reach_or_cue.ica import clean, load_cleaner
-from reach_or_cue.thapa import audit_labels, eog_features, label_times, load_run, prep_windows
+from reach_or_cue.online import (N_RANDOM, block_scores, choose_threshold, detect_events,
+                                 first_triggers, fit_score, flip_p, operating_curve,
+                                 operating_points, random_events, score_all, timer_delay)
+from reach_or_cue.ica import clean_features, load_cleaner
+from reach_or_cue.thapa import eog_features, label_times, load_run, prep_windows, read_events
 
 # Detectors and training rest.
 FSETS      = ('EEG', 'EOG')
@@ -26,8 +25,7 @@ SEARCH     = 6.0                                       # s, first trigger after 
 TIMER_GRID = np.round(np.arange(0.0, 8.0001, 0.01), 4) # s
 
 # Operating curves.
-CURVE_QUANTILES = 1 - np.logspace(np.log10(2e-5), np.log10(0.6), 90)
-FP_POINTS       = (1.0, 2.0, 5.0) # per min
+FP_POINTS = (1.0, 2.0, 5.0) # per min
 
 # Control: cup returns left unmasked.
 NO_RETURN = 'B, returns unmasked'
@@ -47,7 +45,7 @@ def main():
     parser.add_argument('data_root', help='extracted BIDS folder')
     parser.add_argument('events_dir', help='folder holding events_sub##.csv')
     parser.add_argument('baseline_dir', help='folder holding folds_sub##.csv')
-    parser.add_argument('--subjects', default=','.join(str(s) for s in range(1, 24)))
+    parser.add_argument('--subjects', default=','.join(str(s) for s in PARTICIPANTS['thapa']))
     parser.add_argument('--out', default='thapa_online_out')
     parser.add_argument('--stage', choices=('score', 'evaluate', 'summarize'), default='score')
     parser.add_argument('--target-fp', type=float, default=TARGET_FP, help='false alarms per min')
@@ -75,9 +73,7 @@ def score_subject(root, events_dir, baseline_dir, sub, out_dir, target_fp, exclu
     if (out_dir / f'scores_P{sub}.npz').exists():
         print(f'sub-{sub:02d}: scores cached')
         return
-    ev_all  = pd.read_csv(events_dir / f'events_sub{sub:02d}.csv')
-    if labels == 'audit':
-        ev_all = audit_labels(ev_all)
+    ev_all  = read_events(events_dir, sub, labels)
     fsets   = FSETS
     c_table = pd.read_csv(baseline_dir / f'folds_sub{sub:02d}.csv')
     c_table = c_table[c_table['rest'] == TRAIN_REST]
@@ -106,7 +102,8 @@ def score_subject(root, events_dir, baseline_dir, sub, out_dir, target_fp, exclu
     for held in runs:
         train_runs = [r for r in runs if r != held]
         if ica is not None:
-            data = _clean_fold(data, load_cleaner(ica, sub, held))
+            cleaner = load_cleaner(ica, sub, held)
+            data    = {run: clean_features(d, cleaner) for run, d in data.items()}
         for fset in fsets:
             cols = [c for c in data[held]['X'].columns if c.startswith(PREFIX[fset])]
             hit  = c_table.loc[(c_table['held_run'] == held) & (c_table['features'] == fset),
@@ -118,7 +115,7 @@ def score_subject(root, events_dir, baseline_dir, sub, out_dir, target_fp, exclu
                 oof = {j: fit_score(data, [r for r in train_runs if r != j], j, cols, c)[0]
                        for j in train_runs}
             else:
-                oof = {j: _block_scores(data[j], cols, c) for j in train_runs}
+                oof = {j: block_scores(data[j], cols, c) for j in train_runs}
             thr, fp, det = choose_threshold(oof, data, train_runs, target_fp)
             rows.append({'pid': sub, 'held': held, 'features': fset, 'c': c, 'threshold': thr,
                          'train_fp_min': fp, 'train_detect': det, 'n_iter': n_iter,
@@ -173,17 +170,12 @@ def evaluate_subject(sub, out_dir):
             delays.append({'pid': sub, 'run': run, 'window': name, 'd': d})
 
     # Operating curves, one threshold shared across runs.
+    t_all = {r: scores[f't|{r}'] for r in runs}
+    p_all = {r: preps[r][MAIN_WINDOW] for r in runs}
     for fset in fsets:
-        s    = {r: scores[f'{fset}|{r}'] for r in runs}
-        thrs = np.unique(np.quantile(np.concatenate(list(s.values())), CURVE_QUANTILES))[::-1]
-        for th in thrs:
-            res = [score_events(detect_events(scores[f't|{r}'], s[r], th), preps[r][MAIN_WINDOW])
-                   for r in runs]
-            n_hit, n_tr = sum(x['n_hit'] for x in res), sum(x['n_trials'] for x in res)
-            n_fp, free  = sum(x['n_fp'] for x in res), sum(x['free_min'] for x in res)
-            curve_rows.append({'pid': sub, 'features': fset, 'threshold': th,
-                               'detect_pct': 100 * n_hit / max(n_tr, 1),
-                               'fp_per_min': n_fp / free})
+        s = {r: scores[f'{fset}|{r}'] for r in runs}
+        curve_rows += [{'pid': sub, 'features': fset, **row}
+                       for row in operating_curve(t_all, s, p_all)]
     pd.DataFrame(ev_rows).to_csv(out_dir / f'events_P{sub}.csv', index=False)
     pd.DataFrame(trial_rows).to_csv(out_dir / f'slope_trials_P{sub}.csv', index=False)
     pd.DataFrame(delays).to_csv(out_dir / f'timer_delays_P{sub}.csv', index=False)
@@ -193,22 +185,7 @@ def evaluate_subject(sub, out_dir):
 
 def summarize(subs, out_dir, target_fp):
     ev = pd.concat([pd.read_csv(out_dir / f'events_P{s}.csv') for s in subs], ignore_index=True)
-    ev['leads'] = ev['leads'].fillna('')
-    agg = (ev.groupby(['pid', 'detector', 'window', 'rep'])
-             .agg(n_trials=('n_trials', 'sum'), n_hit=('n_hit', 'sum'), n_fp=('n_fp', 'sum'),
-                  free_min=('free_min', 'sum'), n_motion=('n_motion', 'sum'),
-                  leads=('leads', lambda s: ';'.join(x for x in s if x)))
-             .reset_index())
-    agg['lead_med_ms'] = agg['leads'].map(
-        lambda s: 1000 * np.median(np.array(s.split(';'), float)) if s else np.nan)
-    agg['detect_pct']       = 100 * agg['n_hit'] / agg['n_trials']
-    agg['fp_per_min']       = agg['n_fp'] / agg['free_min']
-    agg['motion_per_trial'] = agg['n_motion'] / agg['n_trials']
-    cols    = ['detect_pct', 'lead_med_ms', 'fp_per_min', 'motion_per_trial']
-    per_sub = agg.groupby(['pid', 'detector', 'window'])[cols].mean().reset_index()
-    per_sub.to_csv(out_dir / 'operating_points.csv', index=False)
-    group = per_sub.groupby(['window', 'detector'])[cols].agg(['mean', 'min', 'max'])
-    group.to_csv(out_dir / 'operating_points_group.csv')
+    per_sub, group = operating_points(ev, out_dir)
     delays = pd.concat([pd.read_csv(out_dir / f'timer_delays_P{s}.csv') for s in subs])
     delays.groupby('window')['d'].describe().to_csv(out_dir / 'timer_delays.csv')
     thr = pd.concat([pd.read_csv(out_dir / f'thresholds_P{s}.csv') for s in subs])
@@ -226,7 +203,7 @@ def summarize(subs, out_dir, target_fp):
                 tests.append({'window': win, 'test': f'{a} - {b}', 'quantity': col,
                               'mean': d.mean() if len(d) else np.nan,
                               'n_above': int((d > 0).sum()), 'n': len(d),
-                              'p_two_sided': _flip_p(d)})
+                              'p_two_sided': flip_p(d)})
     tests = pd.DataFrame(tests)
     tests.to_csv(out_dir / 'tests.csv', index=False)
 
@@ -248,41 +225,6 @@ def summarize(subs, out_dir, target_fp):
                     .to_string())
         print(thr.groupby('features')[['train_fp_min', 'train_detect']].mean().to_string())
     _plot(per_sub, curves, out_dir, target_fp)
-
-
-def _clean_fold(data, cleaner):
-    # EEG features of every run recomputed with the cleaner of this fold.
-    out = {}
-    for run, d in data.items():
-        X   = d['X'].copy()
-        eeg = eeg_features(clean(d['eeg'], cleaner, d['eog']), d['t'])
-        X[eeg.columns] = eeg.to_numpy()
-        out[run] = {**d, 'X': X}
-    return out
-
-
-def _block_scores(d, cols, c):
-    # Out-of-block scores within the single training run.
-    t      = d['t']
-    edges  = np.linspace(t.min(), t.max() + 1e-9, N_BLOCKS + 1)
-    block  = np.clip(np.searchsorted(edges, t, side='right') - 1, 0, N_BLOCKS - 1)
-    near   = np.min(np.abs(t[:, None] - edges[None, 1:-1]), axis=1) < BLOCK_GAP / 2
-    out    = np.empty(len(t))
-    for b in range(N_BLOCKS):
-        fit = (block != b) & ~near & (d['label'] >= 0)
-        model = make_model(c).fit(d['X'].loc[fit, cols], d['label'][fit])
-        out[block == b] = model.predict_proba(d['X'].loc[block == b, cols])[:, 1]
-    return out
-
-
-def _flip_p(d, n=200000, seed=0):
-    if len(d) == 0:
-        return np.nan
-    if len(d) <= 16:
-        return sign_flip_p(d)
-    rng   = np.random.default_rng(seed)
-    signs = rng.choice((-1, 1), size=(n, len(d)))
-    return float(np.mean(np.abs((signs * d).mean(axis=1)) >= abs(d.mean()) - 1e-12))
 
 
 def _plot(per_sub, curves, out_dir, target_fp):

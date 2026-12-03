@@ -227,7 +227,7 @@ def _fitted_eeg(arr, held, r, mode):
 
 def _det_args(scores, flag):
     return SimpleNamespace(scores=scores, scores_extra=None, extra=None, extra_alone=False,
-                           mode='loose', dataset='thapa', stage2_c=C2, score_clip=flag)
+                           main_mode='loose', dataset='thapa', stage2_c=C2, score_clip=flag)
 
 
 def _same_row(a, b):

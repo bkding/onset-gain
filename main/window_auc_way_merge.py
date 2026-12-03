@@ -1,5 +1,4 @@
 import argparse
-import itertools
 from pathlib import Path
 
 import matplotlib
@@ -9,7 +8,8 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score
 
-from reach_or_cue.way import mat_field, label_times, load_lifts, load_mat, select_test_runs
+from reach_or_cue.online import sign_flip_p
+from reach_or_cue.way import label_times, load_led_off, load_lifts, split_runs
 from reach_or_cue.evaluation import report
 
 # Cue-only reference.
@@ -69,11 +69,10 @@ def main():
 
 
 def cue_folds(pdir, pid, rest_mode, labels='dataset'):
-    events    = load_lifts(pdir, pid, labels)
-    test_runs = select_test_runs(events)
-    led       = _led_intervals(pdir, pid)
-    rows      = []
-    for run in sorted(int(r) for r in events['run'].unique() if r not in test_runs):
+    events = load_lifts(pdir, pid, labels)
+    led    = load_led_off(pdir, pid)
+    rows   = []
+    for run in split_runs(events)[0]:
         ev           = events[events['run'] == run]
         t_dec, label = label_times(ev['hand_stop'].max() + DUR_PAD, ev, rest_mode)
         t, y         = t_dec[label >= 0], label[label >= 0]
@@ -86,12 +85,6 @@ def cue_folds(pdir, pid, rest_mode, labels='dataset'):
                      'n_rest': int((y == 0).sum()), 'pos_lit': float(lit[y == 1].mean()),
                      'rest_lit': float(lit[y == 0].mean())})
     return pd.DataFrame(rows)
-
-
-def sign_flip_p(diff):
-    obs   = abs(diff.mean())
-    signs = np.array(list(itertools.product((-1, 1), repeat=len(diff))))
-    return float(np.mean(np.abs((signs * diff).mean(axis=1)) >= obs - 1e-12))
 
 
 def _plot(subject, run_dir):
@@ -111,18 +104,6 @@ def _plot(subject, run_dir):
     ax.legend(fontsize=7, loc='lower right', ncol=2)
     fig.tight_layout()
     fig.savefig(run_dir / 'cue_vs_detectors.png', dpi=150)
-
-
-def _led_intervals(pdir, pid):
-    p     = mat_field(load_mat(pdir / f'P{pid}_AllLifts.mat'), 'P')
-    col   = {str(c): i for i, c in enumerate(np.atleast_1d(mat_field(p, 'ColNames')))}
-    lifts = np.asarray(mat_field(p, 'AllLifts'), dtype=float)
-
-    # LED interval on the series clock.
-    t0 = lifts[:, col['StartTime']] - lifts[:, col['LEDOn']]
-    return pd.DataFrame({'run':     lifts[:, col['Run']].astype(int),
-                         'led_on':  t0 + lifts[:, col['LEDOn']],
-                         'led_off': t0 + lifts[:, col['LEDOff']]})
 
 
 if __name__ == '__main__':

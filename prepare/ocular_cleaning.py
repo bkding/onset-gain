@@ -4,8 +4,8 @@ from pathlib import Path
 import pandas as pd
 
 from reach_or_cue import kueper, thapa
-from reach_or_cue.cli import participants
-from reach_or_cue.way import load_lifts, load_series, select_test_runs
+from reach_or_cue.cli import add_dataset_args, participants
+from reach_or_cue.way import load_lifts, load_series, split_runs
 from reach_or_cue.features import channel_index
 from reach_or_cue.ica import fit_ica, fit_regression, residual_corr, save_cleaner
 
@@ -17,10 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description='Fold-wise ocular cleaning: ICA fitted on the '
                                                  'training runs of each outer fold (or EOG '
                                                  'regression on Thapa), saved as a linear map.')
-    parser.add_argument('dataset', choices=('way', 'thapa', 'kueper'))
-    parser.add_argument('data_root')
-    parser.add_argument('--events', help='Thapa events folder or Kueper split.csv')
-    parser.add_argument('--participants')
+    add_dataset_args(parser, labels=False)
     parser.add_argument('--method', choices=('ica', 'regress'), default='ica')
     parser.add_argument('--out', default='ica_out')
     parser.add_argument('--stage', choices=('fit', 'summarize'), default='fit')
@@ -88,11 +85,9 @@ def fit_participant(args, pid, out_dir):
 
 
 def load_way(args, pid):
-    pdir   = Path(args.data_root) / f'P{pid}'
-    events = load_lifts(pdir, pid)
-    test   = select_test_runs(events)
-    out    = {}
-    for run in sorted(int(r) for r in events['run'].unique() if r not in test):
+    pdir = Path(args.data_root) / f'P{pid}'
+    out  = {}
+    for run in split_runs(load_lifts(pdir, pid))[0]:
         eeg = load_series(pdir, pid, run)['eeg']
         car = eeg['sig'] - eeg['sig'].mean(axis=1, keepdims=True)
         out[run] = {'eeg': eeg, 'ref': car[:, channel_index(eeg['names'], PROXIES['way'])],
@@ -101,7 +96,7 @@ def load_way(args, pid):
 
 
 def load_thapa(args, pid):
-    ev  = pd.read_csv(Path(args.events) / f'events_sub{pid:02d}.csv')
+    ev  = thapa.read_events(args.events, pid)
     out = {}
     for (ses, run), _ in ev.groupby(['ses', 'run']):
         d = thapa.load_run(Path(args.data_root), pid, ses, run)
@@ -110,10 +105,8 @@ def load_thapa(args, pid):
 
 
 def load_kueper(args, pid):
-    split = pd.read_csv(args.events)
-    dev   = split[(split['participant'] == pid) & (split['split'] == 'dev')]
-    out   = {}
-    for r in dev.itertuples():
+    out = {}
+    for r in kueper.dev_sets(pd.read_csv(args.events), pid).itertuples():
         eeg = kueper.load_set(Path(args.data_root), r.file)['eeg']
         out[int(r.set)] = {'eeg': eeg, 'eog': None,
                            'ref': eeg['sig'][:, channel_index(eeg['names'], PROXIES['kueper'])]}

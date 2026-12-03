@@ -1,19 +1,18 @@
 import argparse
 from pathlib import Path
 
-import matplotlib
-matplotlib.use('Agg')
 import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score
 
-from reach_or_cue.config import BLOCK_GAP, MAIN_WINDOW, N_BLOCKS, TARGET_FP, WINDOWS
-from reach_or_cue.evaluation import C_GRID, make_model
+from reach_or_cue.config import MAIN_WINDOW, TARGET_FP, WINDOWS
+from reach_or_cue.evaluation import C_GRID, block_ids, make_model, select_c
 from reach_or_cue.features import eeg_features
-from reach_or_cue.ica import clean, load_cleaner
-from reach_or_cue.kueper import label_times, load_set, movements, prep_windows, since_push
-from reach_or_cue.online import (N_RANDOM, choose_threshold, detect_events, random_events,
-                                 score_all, sign_flip_p, timer_delay)
+from reach_or_cue.ica import clean_features, load_cleaner
+from reach_or_cue.kueper import (PUSH, dev_sets, label_times, load_set, movements, prep_windows,
+                                 since_push)
+from reach_or_cue.online import (N_RANDOM, block_scores, choose_threshold, detect_events,
+                                 event_rates, random_events, score_all, sign_flip_p, timer_delay)
 
 # Window-level detectors.
 EEG      = 'EEG'
@@ -64,9 +63,8 @@ def fit_participant(root, split, pid, onset, out_dir, target_fp, ica=None):
         print(f'{pid}: cached')
         return
     rng  = np.random.default_rng(SEED + sum(map(ord, pid)))
-    dev  = split[(split['participant'] == pid) & (split['split'] == 'dev')]
     data = {}
-    for r in dev.itertuples():
+    for r in dev_sets(split, pid).itertuples():
         d  = load_set(root, r.file)
         mv = movements(d['markers'], onset)
         t, label = label_times(d['duration'], mv, d['markers'])
@@ -85,14 +83,14 @@ def fit_participant(root, split, pid, onset, out_dir, target_fp, ica=None):
         tr, va = data[train], data[held]
         if ica is not None:
             cleaner = load_cleaner(ica, pid, held)
-            tr, va  = (_clean(d, cleaner) for d in (tr, va))
+            tr, va  = (clean_features(d, cleaner) for d in (tr, va))
         w_tr = _windows(tr)
         w_va = va['X'][va['label'] >= 0].assign(label=va['label'][va['label'] >= 0])
 
         # Window-level AUC with C chosen on inner blocks.
         model = {}
         for name in FEATURES:
-            c, inner_auc = _select_c(w_tr, cols[name])
+            c, inner_auc = select_c(w_tr, cols[name], 'block')
             model[name] = make_model(c).fit(w_tr[cols[name]], w_tr['label'])
             auc = roc_auc_score(w_va['label'], model[name].predict_proba(w_va[cols[name]])[:, 1])
             fold_rows.append({'participant': pid, 'onset': onset, 'held_set': held,
@@ -102,7 +100,7 @@ def fit_participant(root, split, pid, onset, out_dir, target_fp, ica=None):
 
         # Pseudo-online EEG detector, threshold on out-of-block training scores.
         c     = float(model[EEG][-1].C)
-        oof   = {train: _block_scores(tr, cols[EEG], c)}
+        oof   = {train: block_scores(tr, cols[EEG], c)}
         th, fp, det = choose_threshold(oof, {train: tr}, [train], target_fp)
         thr_rows.append({'participant': pid, 'held_set': held, 'threshold': th,
                          'train_fp_min': fp, 'train_detect': det})
@@ -119,7 +117,7 @@ def fit_participant(root, split, pid, onset, out_dir, target_fp, ica=None):
         # Timer after the last switch push, delay chosen on the other dev set.
         mv_tr = tr['mv'].assign(hand_start=tr['mv']['onset'].where(tr['mv']['valid']),
                                 rt=tr['mv']['since_push'])
-        push  = va['mk'].loc[va['mk']['code'] == 23, 'time'].to_numpy()
+        push  = va['mk'].loc[va['mk']['code'] == PUSH, 'time'].to_numpy()
         for name, (pre, post) in WINDOWS.items():
             dl   = timer_delay(mv_tr, pre, post, grid=TIMER_GRID)
             ev_rows += [r for r in score_all(pid, held, 'Timer after last movement',
@@ -138,17 +136,8 @@ def summarize(pids, out_dir):
     folds.to_csv(out_dir / 'folds.csv', index=False)
     subj = folds.groupby(['participant', 'features'])[['auc', 'inner_auc']].mean().unstack()
     subj.to_csv(out_dir / 'subject_auc.csv')
-    ev = pd.concat([pd.read_csv(out_dir / f'events_{p}.csv') for p in pids], ignore_index=True)
-    ev['leads'] = ev['leads'].fillna('')
-    agg = (ev.groupby(['pid', 'detector', 'window', 'rep'])
-             .agg(n_trials=('n_trials', 'sum'), n_hit=('n_hit', 'sum'), n_fp=('n_fp', 'sum'),
-                  free_min=('free_min', 'sum'),
-                  leads=('leads', lambda s: ';'.join(x for x in s if x)))
-             .reset_index())
-    agg['lead_med_ms'] = agg['leads'].map(
-        lambda s: 1000 * np.median(np.array(s.split(';'), float)) if s else np.nan)
-    agg['detect_pct'] = 100 * agg['n_hit'] / agg['n_trials']
-    agg['fp_per_min'] = agg['n_fp'] / agg['free_min']
+    ev  = pd.concat([pd.read_csv(out_dir / f'events_{p}.csv') for p in pids], ignore_index=True)
+    agg = event_rates(ev, ['pid', 'detector', 'window', 'rep'])
     per = agg.groupby(['pid', 'detector', 'window'])[['detect_pct', 'lead_med_ms',
                                                       'fp_per_min']].mean().reset_index()
     per.to_csv(out_dir / 'operating_points.csv', index=False)
@@ -185,50 +174,11 @@ def summarize(pids, out_dir):
               .apply(lambda s: int(s.isin([C_GRID[0], C_GRID[-1]]).sum())).to_dict())
 
 
-def _clean(d, cleaner):
-    # EEG features recomputed with the cleaner of this fold.
-    X   = d['X'].copy()
-    eeg = eeg_features(clean(d['eeg'], cleaner), d['t'])
-    X[eeg.columns] = eeg.to_numpy()
-    return {**d, 'X': X}
-
-
 def _windows(d):
-    w = d['X'][d['label'] >= 0].assign(label=d['label'][d['label'] >= 0],
-                                       t=d['t'][d['label'] >= 0])
-    edges = np.linspace(d['t'].min(), d['t'].max() + 1e-9, N_BLOCKS + 1)
-    t     = w['t'].to_numpy()
-    w['block'] = np.clip(np.searchsorted(edges, t, side='right') - 1, 0, N_BLOCKS - 1)
-    near  = np.min(np.abs(t[:, None] - edges[None, 1:-1]), axis=1) < BLOCK_GAP / 2
-    return w[~near]
-
-
-def _select_c(w, cols):
-    scores = []
-    for c in C_GRID:
-        aucs = []
-        for b in range(N_BLOCKS):
-            fit, val = w[w['block'] != b], w[w['block'] == b]
-            if val['label'].nunique() < 2:
-                continue
-            m = make_model(c).fit(fit[cols], fit['label'])
-            aucs.append(roc_auc_score(val['label'], m.predict_proba(val[cols])[:, 1]))
-        scores.append(np.mean(aucs))
-    k = int(np.argmax(scores))
-    return C_GRID[k], float(scores[k])
-
-
-def _block_scores(d, cols, c):
-    t     = d['t']
-    edges = np.linspace(t.min(), t.max() + 1e-9, N_BLOCKS + 1)
-    block = np.clip(np.searchsorted(edges, t, side='right') - 1, 0, N_BLOCKS - 1)
-    near  = np.min(np.abs(t[:, None] - edges[None, 1:-1]), axis=1) < BLOCK_GAP / 2
-    out   = np.empty(len(t))
-    for b in range(N_BLOCKS):
-        fit = (block != b) & ~near & (d['label'] >= 0)
-        m   = make_model(c).fit(d['X'].loc[fit, cols], d['label'][fit])
-        out[block == b] = m.predict_proba(d['X'].loc[block == b, cols])[:, 1]
-    return out
+    keep = d['label'] >= 0
+    block, gap = block_ids(d['t'])
+    w = d['X'][keep].assign(label=d['label'][keep], t=d['t'][keep], block=block[keep])
+    return w[~gap[keep]]
 
 
 if __name__ == '__main__':

@@ -4,6 +4,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from reach_or_cue.config import PARTICIPANTS
+
 # Exclusion reason.
 REASON = 'no BK onset (sensitivity)'
 
@@ -20,7 +22,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     bk   = pd.read_csv(args.onsets_bk)
     rows = []
-    for pid in range(1, 13):
+    for pid in PARTICIPANTS['way']:
         audit = pd.read_csv(data / f'P{pid}' / f'P{pid}_onsets_audit.csv')
         g     = bk[bk['pid'] == pid][['run', 'lift', 'audit', 'onset_bk', 'bk_reason']]
         m     = audit.merge(g, on=['run', 'lift'], how='left')

@@ -1,24 +1,22 @@
 import argparse
-import re
 import zlib
-from argparse import Namespace
 from pathlib import Path
 
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-import mne
 import numpy as np
 import pandas as pd
 
 from reach_or_cue import kueper, thapa, timing
-from reach_or_cue.cli import participants
-from reach_or_cue.gain import stage2_train
+from reach_or_cue.cli import add_dataset_args, add_stage2_args, participants
+from reach_or_cue.gain import load_scores, main_mode, stage2_train
 from reach_or_cue.ica import load_cleaner
-from reach_or_cue.online import (N_RANDOM, choose_threshold, detect_events, prep_windows,
+from reach_or_cue.online import (N_RANDOM, choose_threshold, detect_events, flip_p, prep_windows,
                                  random_events, score_events)
-from reach_or_cue.slots import C_STAGE2, boot_ci, clip_counts, flip_p, stage2_fit, stage2_logp
-from reach_or_cue.way import load_lifts
+from reach_or_cue.runs import load_runs
+from reach_or_cue.slots import boot_ci, clip_counts, stage2_fit, stage2_logp
+from reach_or_cue.way import MAIN_LABELS, load_lifts
 
 # False-alarm budgets and hit windows: (before, after) onset.
 FP_LEVELS   = (0.25, 0.5, 1.0, 2.0, 5.0) # per min
@@ -53,31 +51,23 @@ CLIP_COLS = ('pid', 'detector', 'held', 'role', 'run', 'column', 'n', 'n_low', '
 def main():
     parser = argparse.ArgumentParser(description='Detection rate over false-alarm budget and '
                                                  'hit-window end.')
-    parser.add_argument('dataset', choices=('way', 'thapa', 'kueper'))
-    parser.add_argument('data_root')
+    add_dataset_args(parser)
     parser.add_argument('scores', help='timing_model folder with --source timing_model, '
                                        'else information_gain folder')
     parser.add_argument('--source', choices=('timing_model', 'information_gain'),
                         default='information_gain')
     parser.add_argument('--extra', help='decoder slot folders, name=folder, comma-separated')
-    parser.add_argument('--events', help='Thapa events folder or Kueper split.csv')
     parser.add_argument('--ica', help='ICA folder, --source timing_model only')
-    parser.add_argument('--participants')
     parser.add_argument('--out', default='curves_out')
     parser.add_argument('--stage', choices=('fit', 'summarize', 'actual'), default='fit')
     parser.add_argument('--fp-levels', help='nominal budgets per min, comma-separated; every '
                                             'window then uses all of them')
-    parser.add_argument('--mode', choices=('loose', 'strict'),
-                        help='training-run scores (default: strict for Kueper only)')
-    parser.add_argument('--stage2-c', type=float, default=C_STAGE2, help='second-stage C')
+    add_stage2_args(parser)
     parser.add_argument('--extra-alone', action='store_true',
                         help='extra decoders as standalone detectors only')
     parser.add_argument('--from-dir', help='actual stage: folder holding operating_points.csv')
     parser.add_argument('--scores-extra', help='more score folders, comma-separated, read after '
                                                'the main one (no new detectors)')
-    parser.add_argument('--score-clip', action='store_true',
-                        help='Time+X detectors: clip first-stage scores to the second-stage '
-                             'training range; --source information_gain only')
     args = parser.parse_args()
     assert not (args.score_clip and args.source == 'timing_model'), \
         '--score-clip needs --source information_gain'
@@ -145,8 +135,7 @@ def timing_model_scores(args, pid):
     # Cached timing-model held-out scores; training-run scores rebuilt with each fold's cached C.
     z     = np.load(Path(args.scores) / f'scores_{pid}.npz')
     thr   = pd.read_csv(Path(args.scores) / f'thresholds_{pid}.csv')
-    units = timing.LOADERS[args.dataset](Namespace(data_root=args.data_root, events=args.events,
-                                                   labels=None), pid)
+    units = load_runs(args.dataset, args.data_root, pid, args.events, args.labels)
     runs  = sorted(units)
     for r in runs:
         assert np.array_equal(units[r]['t'], z[f't|{r}']), 'grid differs from the timing model'
@@ -168,18 +157,14 @@ def timing_model_scores(args, pid):
 
 
 def slot_scores(args, pid, key='det'):
-    arr = {}
-    more = args.scores_extra.split(',') if getattr(args, 'scores_extra', None) else []
-    for d in [args.scores] + more + _extra_dirs(args):
-        z = np.load(Path(d) / f'oos_{pid}.npz')
-        for k in z.files:
-            arr.setdefault(k, z[k])
+    more   = args.scores_extra.split(',') if args.scores_extra else []
+    arr    = load_scores([args.scores] + more + _extra_dirs(args), pid)
     runs   = sorted(int(k.split('|')[1]) for k in arr if k.startswith('t|'))
-    strict = args.mode == 'strict' if getattr(args, 'mode', None) else args.dataset == 'kueper'
-    mode   = 'strict' if strict else 'loose'
+    mode   = main_mode(args)
+    strict = mode == 'strict'
     out    = {'t': {r: arr[f't|{r}'] for r in runs}, 'det': {}}
     names  = list(DETECTORS[args.dataset]) + [n for n in _extra_names(args)]
-    clip   = [] if getattr(args, 'score_clip', False) else None
+    clip   = [] if args.score_clip else None
     for det in names:
         per = {}
         for held in runs:
@@ -192,7 +177,7 @@ def slot_scores(args, pid, key='det'):
                     continue
                 Z_tr, y_tr = stage2_train(arr, runs, held, key, models, mode)
                 flags = None if clip is None else [m != 'Time' for m in models]
-                fit = stage2_fit(Z_tr, y_tr, getattr(args, 'stage2_c', C_STAGE2), flags)
+                fit = stage2_fit(Z_tr, y_tr, args.stage2_c, flags)
                 score = lambda Z: np.where(np.isnan(Z).any(axis=1), NO_SCORE,
                                            stage2_logp(fit, np.nan_to_num(Z))[2])
                 Z_h  = np.column_stack([arr[f'{m}|{key}|{held}'] for m in models])
@@ -219,13 +204,13 @@ def slot_scores(args, pid, key='det'):
 
 
 def preps_way(args, pid, grids):
-    ev = load_lifts(Path(args.data_root) / f'P{pid}', pid, 'audit')
+    ev = load_lifts(Path(args.data_root) / f'P{pid}', pid, args.labels or MAIN_LABELS)
     return {r: {w: prep_windows(ev[ev['run'] == r], t, pre, post)
                 for w, (pre, post, _) in WINDOWS.items()} for r, t in grids.items()}
 
 
 def preps_thapa(args, pid, grids):
-    ev_all = pd.read_csv(Path(args.events) / f'events_sub{pid:02d}.csv')
+    ev_all = thapa.read_events(args.events, pid, args.labels)
     out = {}
     for (_, run), ev in ev_all.groupby(['ses', 'run']):
         if int(run) not in grids:
@@ -238,11 +223,9 @@ def preps_thapa(args, pid, grids):
 
 
 def preps_kueper(args, pid, grids):
-    split = pd.read_csv(args.events)
-    dev   = split[(split['participant'] == pid) & (split['split'] == 'dev')]
     out = {}
-    for r in dev.itertuples():
-        mk = _kueper_markers(Path(args.data_root) / r.file)
+    for r in kueper.dev_sets(pd.read_csv(args.events), pid).itertuples():
+        mk = kueper.read_markers(Path(args.data_root) / r.file)
         mv = kueper.movements(mk, 's22')
         t  = grids[int(r.set)]
         out[int(r.set)] = {w: kueper.prep_windows(mv, mk, t, pre, post)
@@ -296,7 +279,7 @@ def summarize(args, pids, out_dir):
     tests.to_csv(out_dir / 'tests.csv', index=False)
     thr = pd.concat([pd.read_csv(out_dir / f'thresholds_{p}.csv') for p in pids])
     thr.to_csv(out_dir / 'thresholds.csv', index=False)
-    if getattr(args, 'score_clip', False):
+    if args.score_clip:
         pd.concat([pd.read_csv(out_dir / f'clip_{p}.csv') for p in pids],
                   ignore_index=True).to_csv(out_dir / 'clip.csv', index=False)
     _plot(group, out_dir)
@@ -396,18 +379,8 @@ def _extra_names(args):
     names = []
     for x in (args.extra.split(',') if args.extra else []):
         tag = x.split('=')[0]
-        names += [tag] if getattr(args, 'extra_alone', False) else [tag, f'Time+{tag}']
+        names += [tag] if args.extra_alone else [tag, f'Time+{tag}']
     return names
-
-
-def _kueper_markers(path):
-    raw = mne.io.read_raw_brainvision(path, preload=False, verbose='error')
-    mk  = []
-    for a in raw.annotations:
-        m = re.search(r'S\s*(\d+)$', a['description'])
-        if m:
-            mk.append({'code': int(m.group(1)), 'time': float(a['onset'])})
-    return pd.DataFrame(mk).sort_values('time').reset_index(drop=True)
 
 
 def _plot_actual(real, group, out_dir):
