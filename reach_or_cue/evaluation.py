@@ -11,7 +11,11 @@ from sklearn.preprocessing import StandardScaler
 from .config import WEIGHT_BLOCK, FEATURE_SETS
 
 # Regularization grid.
-C_GRID = (1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0)
+C_GRID = (1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0)
+
+# Solver.
+TOL      = 1e-6
+MAX_ITER = 2000
 
 # Bootstrap.
 N_BOOT = 2000
@@ -21,7 +25,7 @@ SEED   = 0
 def make_model(c):
     return make_pipeline(
         StandardScaler(),
-        LogisticRegression(C=c, class_weight='balanced', max_iter=2000),
+        LogisticRegression(C=c, class_weight='balanced', max_iter=MAX_ITER, tol=TOL),
     )
 
 
@@ -40,7 +44,7 @@ def select_c(train, cols):
     return C_GRID[int(np.argmax(inner))], float(np.max(inner))
 
 
-def cross_validate(pid, windows, test_runs):
+def cross_validate(pid, windows, test_runs, held_only=None):
     # Feature columns per set.
     dev  = windows[windows['split'] == 'dev']
     cols = {
@@ -53,7 +57,7 @@ def cross_validate(pid, windows, test_runs):
     rows = []
     for held in sorted(dev['run'].unique()):
         train, val = dev[dev['run'] != held], dev[dev['run'] == held]
-        if val['label'].nunique() < 2:
+        if val['label'].nunique() < 2 or (held_only is not None and held != held_only):
             continue
         for fset in FEATURE_SETS:
             c_best, inner_auc = select_c(train, cols[fset])
@@ -66,6 +70,7 @@ def cross_validate(pid, windows, test_runs):
                 'auc': roc_auc_score(val['label'], score),
                 'c_chosen': c_best, 'inner_auc': inner_auc,
                 'n_pos': int(val['label'].sum()), 'n_rest': int((val['label'] == 0).sum()),
+                'n_iter': int(model[-1].n_iter_[0]),
             })
     print(f'  test series {test_runs} untouched')
     return pd.DataFrame(rows)

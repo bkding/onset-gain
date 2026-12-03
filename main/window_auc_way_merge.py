@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score
 
-from reach_or_cue.data import _get, label_times, load_lifts, load_mat, select_test_runs
+from reach_or_cue.way import mat_field, label_times, load_lifts, load_mat, select_test_runs
 from reach_or_cue.evaluation import report
 
 # Cue-only reference.
@@ -27,6 +27,7 @@ def main():
     parser.add_argument('data_root', help='folder holding P1, P2, ... subfolders')
     parser.add_argument('run_dir', help='folder holding P#/baseline_auc_folds.csv')
     parser.add_argument('--rest', choices=('matched', 'all'), default='matched')
+    parser.add_argument('--labels', choices=('v2', 'v3', 'v3x', 'v3bk'), default='v2')
     args = parser.parse_args()
 
     run_dir = Path(args.run_dir)
@@ -36,7 +37,8 @@ def main():
     report(folds, run_dir)
 
     # Cue-only folds.
-    cue = pd.concat([cue_folds(Path(args.data_root) / f'P{pid}', pid, args.rest) for pid in pids],
+    cue = pd.concat([cue_folds(Path(args.data_root) / f'P{pid}', pid, args.rest, args.labels)
+                     for pid in pids],
                     ignore_index=True)
     check = cue.merge(folds[folds['features'] == 'EMG'], on=['participant', 'held_series'],
                       suffixes=('', '_emg'))
@@ -65,8 +67,8 @@ def main():
     _plot(subject, run_dir)
 
 
-def cue_folds(pdir, pid, rest_mode):
-    events    = load_lifts(pdir, pid)
+def cue_folds(pdir, pid, rest_mode, labels='v2'):
+    events    = load_lifts(pdir, pid, labels)
     test_runs = select_test_runs(events)
     led       = _led_intervals(pdir, pid)
     rows      = []
@@ -111,9 +113,9 @@ def _plot(subject, run_dir):
 
 
 def _led_intervals(pdir, pid):
-    p     = _get(load_mat(pdir / f'P{pid}_AllLifts.mat'), 'P')
-    col   = {str(c): i for i, c in enumerate(np.atleast_1d(_get(p, 'ColNames')))}
-    lifts = np.asarray(_get(p, 'AllLifts'), dtype=float)
+    p     = mat_field(load_mat(pdir / f'P{pid}_AllLifts.mat'), 'P')
+    col   = {str(c): i for i, c in enumerate(np.atleast_1d(mat_field(p, 'ColNames')))}
+    lifts = np.asarray(mat_field(p, 'AllLifts'), dtype=float)
 
     # LED interval on the series clock.
     t0 = lifts[:, col['StartTime']] - lifts[:, col['LEDOn']]
