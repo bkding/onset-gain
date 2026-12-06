@@ -1,0 +1,185 @@
+import argparse
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from sklearn.metrics import roc_auc_score
+
+from onset_gain.config import MAIN_WINDOW, TARGET_FP, WINDOWS
+from onset_gain.evaluation import C_GRID, block_ids, make_model, select_c
+from onset_gain.features import eeg_features
+from onset_gain.ica import clean_features, load_cleaner
+from onset_gain.kueper import (PUSH, dev_sets, label_times, load_set, movements, prep_windows,
+                                 since_push)
+from onset_gain.online import (N_RANDOM, block_scores, choose_threshold, detect_events,
+                                 event_rates, random_events, score_all, sign_flip_p, timer_delay)
+
+# Window-level detectors.
+EEG      = 'EEG'
+SINCE    = 'Time since last movement'
+FEATURES = (EEG, SINCE)
+
+# Timer after the last switch push.
+TIMER_GRID = np.round(np.arange(0.0, 20.0001, 0.01), 4) # s
+
+# Random seed.
+SEED = 0
+
+# First batch, with motion-capture onsets.
+MOCAP_SUBJECTS = ('AV82', 'JD68', 'JV43', 'QS70', 'RA12', 'UP28', 'XP01', 'ZS27')
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Kueper dev sets: window-level EEG and '
+                                                 'time-since-last-movement AUC, and a '
+                                                 'pseudo-online EEG detector with timer and '
+                                                 'random references.')
+    parser.add_argument('data_root', help='EEG_dataset folder')
+    parser.add_argument('split', help='split.csv')
+    parser.add_argument('--onset', choices=('s22', 's100'), default='s22')
+    parser.add_argument('--participants')
+    parser.add_argument('--out', default='kueper_detect_out')
+    parser.add_argument('--stage', choices=('fit', 'summarize'), default='fit')
+    parser.add_argument('--target-fp', type=float, default=TARGET_FP)
+    parser.add_argument('--ica', help='folder holding fold-wise cleaner_<pid>_<set>.npz')
+    args = parser.parse_args()
+
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    split = pd.read_csv(args.split)
+    pids  = (args.participants.split(',') if args.participants else
+             list(MOCAP_SUBJECTS) if args.onset == 's100' else
+             sorted(split['participant'].unique()))
+    if args.stage == 'fit':
+        for pid in pids:
+            fit_participant(Path(args.data_root), split, pid, args.onset, out_dir, args.target_fp,
+                            args.ica)
+    else:
+        summarize(pids, out_dir)
+
+
+def fit_participant(root, split, pid, onset, out_dir, target_fp, ica=None):
+    if (out_dir / f'events_{pid}.csv').exists():
+        print(f'{pid}: cached')
+        return
+    rng  = np.random.default_rng(SEED + sum(map(ord, pid)))
+    data = {}
+    for r in dev_sets(split, pid).itertuples():
+        d  = load_set(root, r.file)
+        mv = movements(d['markers'], onset)
+        t, label = label_times(d['duration'], mv, d['markers'])
+        X = eeg_features(d['eeg'], t)
+        X[SINCE] = since_push(t, d['markers'])
+        data[r.set] = {'t': t, 'label': label, 'X': X, 'mv': mv, 'mk': d['markers'],
+                       'prep': prep_windows(mv, d['markers'], t, *WINDOWS[MAIN_WINDOW])}
+        if ica is not None:
+            data[r.set]['eeg'] = d['eeg']
+    sets = sorted(data)
+    cols = {EEG: [c for c in data[sets[0]]['X'].columns if c.startswith('eeg_')], SINCE: [SINCE]}
+
+    fold_rows, thr_rows, ev_rows, delays = [], [], [], []
+    for held in sets:
+        train = [s for s in sets if s != held][0]
+        tr, va = data[train], data[held]
+        if ica is not None:
+            cleaner = load_cleaner(ica, pid, held)
+            tr, va  = (clean_features(d, cleaner) for d in (tr, va))
+        w_tr = _windows(tr)
+        w_va = va['X'][va['label'] >= 0].assign(label=va['label'][va['label'] >= 0])
+
+        # Window-level AUC with C chosen on inner blocks.
+        model = {}
+        for name in FEATURES:
+            c, inner_auc = select_c(w_tr, cols[name], 'block')
+            model[name] = make_model(c).fit(w_tr[cols[name]], w_tr['label'])
+            auc = roc_auc_score(w_va['label'], model[name].predict_proba(w_va[cols[name]])[:, 1])
+            fold_rows.append({'participant': pid, 'onset': onset, 'held_set': held,
+                              'features': name, 'auc': auc, 'c_chosen': c,
+                              'inner_auc': inner_auc, 'n_pos': int(w_va['label'].sum()),
+                              'n_rest': int((w_va['label'] == 0).sum())})
+
+        # Pseudo-online EEG detector, threshold on out-of-block training scores.
+        c     = float(model[EEG][-1].C)
+        oof   = {train: block_scores(tr, cols[EEG], c)}
+        th, fp, det = choose_threshold(oof, {train: tr}, [train], target_fp)
+        thr_rows.append({'participant': pid, 'held_set': held, 'threshold': th,
+                         'train_fp_min': fp, 'train_detect': det})
+        score = model[EEG].predict_proba(va['X'][cols[EEG]])[:, 1]
+        trig  = detect_events(va['t'], score, th)
+        preps = {name: prep_windows(va['mv'], va['mk'], va['t'], *w)
+                 for name, w in WINDOWS.items()}
+        ev_rows += score_all(pid, held, EEG, trig, preps)
+        rate = len(trig) / ((va['t'][-1] - va['t'][0]) / 60)
+        for rep in range(N_RANDOM):
+            ev_rows += score_all(pid, held, 'Random (EEG rate)',
+                                 random_events(rng, rate, va['t'][0], va['t'][-1]), preps, rep)
+
+        # Timer after the last switch push, delay chosen on the other dev set.
+        mv_tr = tr['mv'].assign(hand_start=tr['mv']['onset'].where(tr['mv']['valid']),
+                                rt=tr['mv']['since_push'])
+        push  = va['mk'].loc[va['mk']['code'] == PUSH, 'time'].to_numpy()
+        for name, (pre, post) in WINDOWS.items():
+            dl   = timer_delay(mv_tr, pre, post, grid=TIMER_GRID)
+            ev_rows += [r for r in score_all(pid, held, 'Timer after last movement',
+                                             np.sort(push + dl), preps) if r['window'] == name]
+            delays.append({'participant': pid, 'held_set': held, 'window': name, 'd': dl})
+        print(f'{pid} set {held}: done', flush=True)
+    pd.DataFrame(fold_rows).to_csv(out_dir / f'folds_{pid}.csv', index=False)
+    pd.DataFrame(thr_rows).to_csv(out_dir / f'thresholds_{pid}.csv', index=False)
+    pd.DataFrame(delays).to_csv(out_dir / f'timer_delays_{pid}.csv', index=False)
+    pd.DataFrame(ev_rows).to_csv(out_dir / f'events_{pid}.csv', index=False)
+    print(f'{pid}: dev sets {sets}, test set untouched', flush=True)
+
+
+def summarize(pids, out_dir):
+    folds = pd.concat([pd.read_csv(out_dir / f'folds_{p}.csv') for p in pids], ignore_index=True)
+    folds.to_csv(out_dir / 'folds.csv', index=False)
+    subj = folds.groupby(['participant', 'features'])[['auc', 'inner_auc']].mean().unstack()
+    subj.to_csv(out_dir / 'subject_auc.csv')
+    ev  = pd.concat([pd.read_csv(out_dir / f'events_{p}.csv') for p in pids], ignore_index=True)
+    agg = event_rates(ev, ['pid', 'detector', 'window', 'rep'])
+    per = agg.groupby(['pid', 'detector', 'window'])[['detect_pct', 'lead_med_ms',
+                                                      'fp_per_min']].mean().reset_index()
+    per.to_csv(out_dir / 'operating_points.csv', index=False)
+    delays = pd.concat([pd.read_csv(out_dir / f'timer_delays_{p}.csv') for p in pids])
+    delays.to_csv(out_dir / 'timer_delays.csv', index=False)
+
+    tests = []
+    a = subj['auc']
+    for x, y in ((EEG, SINCE), (EEG, None), (SINCE, None)):
+        d = (a[x] - (a[y] if y else 0.5)).to_numpy()
+        tests.append({'test': f'{x} - {y or 0.5}', 'mean': d.mean(),
+                      'n_above': int((d > 0).sum()), 'n': len(d), 'p_two_sided': sign_flip_p(d)})
+    gap = (subj['inner_auc'] - subj['auc']).stack().rename('inner_minus_outer')
+    for (x, y) in (('Timer after last movement', EEG), (EEG, 'Random (EEG rate)')):
+        for win, g in per.groupby('window'):
+            for col in ('detect_pct', 'lead_med_ms'):
+                p = g.pivot(index='pid', columns='detector', values=col)
+                d = (p[x] - p[y]).dropna().to_numpy()
+                tests.append({'test': f'{win}: {x} - {y}, {col}', 'mean': d.mean() if len(d)
+                              else np.nan, 'n_above': int((d > 0).sum()), 'n': len(d),
+                              'p_two_sided': sign_flip_p(d) if len(d) else np.nan})
+    tests = pd.DataFrame(tests)
+    tests.to_csv(out_dir / 'tests.csv', index=False)
+    with pd.option_context('display.width', 250, 'display.max_columns', 30,
+                           'display.float_format', '{:.3f}'.format):
+        print(subj.to_string())
+        print(subj.mean().to_string())
+        print(gap.groupby(level='features').describe().to_string())
+        print(per.groupby(['window', 'detector'])[['detect_pct', 'lead_med_ms', 'fp_per_min']]
+                 .mean().to_string())
+        print(delays.groupby('window')['d'].describe().to_string())
+        print(tests.to_string(index=False))
+        print('C at grid ends:', folds.groupby('features')['c_chosen']
+              .apply(lambda s: int(s.isin([C_GRID[0], C_GRID[-1]]).sum())).to_dict())
+
+
+def _windows(d):
+    keep = d['label'] >= 0
+    block, gap = block_ids(d['t'])
+    w = d['X'][keep].assign(label=d['label'][keep], t=d['t'][keep], block=block[keep])
+    return w[~gap[keep]]
+
+
+if __name__ == '__main__':
+    main()

@@ -1,4 +1,4 @@
-# Reach or Cue?
+# onset-gain
 
 *Causal EEG / EMG reach-onset detection*
 
@@ -32,16 +32,16 @@ The choice of rest windows matters. When rest is taken from all inter-trial time
 
 The data come from [WAY-EEG-GAL](https://doi.org/10.6084/m9.figshare.988376) (Luciw et al., 2014): 12 participants, 3,936 grasp-and-lift trials, `32`-channel EEG and hand kinematics at `500 Hz`, and `5`-channel EMG at `4 kHz`.
 
-- **Alignment** ([`way.py`](reach_or_cue/way.py)). Event times are relative to a window that starts `2 s` before LED onset, so series time = `StartTime − LEDOn + event`, checked against the recorded LED channel (within `2 ms`).
-- **Labels** ([`way.py`](reach_or_cue/way.py)). A decision every `50 ms`. Positive: the `0.5 s` before hand start. Rest: the `1 s` before each LED onset, at least `0.5 s` after the previous hand stop. Lifts with reaction time below `0.1 s` are excluded.
-- **Features** ([`features.py`](reach_or_cue/features.py)). All filters are causal. EMG: `20 Hz` high-pass, rectification, `5 Hz` envelope, log, at lags `0` and `100 ms`. EEG: common average reference, `0.05–5 Hz` slow potentials on seven central channels at lags `0–400 ms`, and μ/β log power on C3, Cz, C4. Fusion concatenates both.
-- **Model** ([`evaluation.py`](reach_or_cue/evaluation.py)). Standardization and L2 logistic regression with balanced class weights; `C` chosen by inner leave-one-series-out CV within each training fold.
-- **Split** ([`way.py`](reach_or_cue/way.py)). Per participant, the last weight series and the last surface/mixed series are held out as the test set and used once. The other 7 series are cross-validated one series at a time.
-- **QC** ([`qc.py`](reach_or_cue/qc.py)). Hand speed, EMG envelopes and slow potentials averaged around hand start, one figure per participant.
-- **Cue-only reference** ([`window_auc_way_merge.py`](main/window_auc_way_merge.py)). Scores each decision time by whether the trial's LED is lit, with no training, and compares all detectors by paired sign-flip tests across participants.
-- **Pseudo-online detection** ([`online.py`](reach_or_cue/online.py), [`pseudo_online_way.py`](main/pseudo_online_way.py)). Each detector scores every `50 ms`; a trigger is an upward threshold crossing, followed by a `1 s` refractory period. Thresholds are set on out-of-fold training scores for at most `1` false alarm per minute, counted over all inter-trial time. A reach counts as detected if a trigger falls within `[−1.0, +0.15] s` of hand start (`[−0.5, +0.1] s` as a check). References: a timer that fires a fixed delay after LED onset, and a random detector with the same trigger rate.
-- **Slope test** ([`online.py`](reach_or_cue/online.py)). The latency of the first trigger after LED onset is regressed on reaction time, censored at `2 s`: a slope of `0` means the detector follows the LED, `1` that it follows the hand. The estimator is checked on simulated cue-locked and movement-locked streams.
-- **Gao et al. (2026) protocol** ([`gao_timer_way.py`](supplementary/gao_timer_way.py)). The LED timer scored under the event protocol of Gao, Cao and Ma (*IEEE Access*, 2026), for a like-for-like comparison with their per-participant results.
+- **Alignment** ([`way.py`](src/onset_gain/way.py)). Event times are relative to a window that starts `2 s` before LED onset, so series time = `StartTime − LEDOn + event`, checked against the recorded LED channel (within `2 ms`).
+- **Labels** ([`way.py`](src/onset_gain/way.py)). A decision every `50 ms`. Positive: the `0.5 s` before hand start. Rest: the `1 s` before each LED onset, at least `0.5 s` after the previous hand stop. Lifts with reaction time below `0.1 s` are excluded.
+- **Features** ([`features.py`](src/onset_gain/features.py)). All filters are causal. EMG: `20 Hz` high-pass, rectification, `5 Hz` envelope, log, at lags `0` and `100 ms`. EEG: common average reference, `0.05–5 Hz` slow potentials on seven central channels at lags `0–400 ms`, and μ/β log power on C3, Cz, C4. Fusion concatenates both.
+- **Model** ([`evaluation.py`](src/onset_gain/evaluation.py)). Standardization and L2 logistic regression with balanced class weights; `C` chosen by inner leave-one-series-out CV within each training fold.
+- **Split** ([`way.py`](src/onset_gain/way.py)). Per participant, the last weight series and the last surface/mixed series are held out as the test set and used once. The other 7 series are cross-validated one series at a time.
+- **QC** ([`qc.py`](src/onset_gain/qc.py)). Hand speed, EMG envelopes and slow potentials averaged around hand start, one figure per participant.
+- **Cue-only reference** ([`window_auc_way_merge.py`](scripts/main/way/window_auc_merge.py)). Scores each decision time by whether the trial's LED is lit, with no training, and compares all detectors by paired sign-flip tests across participants.
+- **Pseudo-online detection** ([`online.py`](src/onset_gain/online.py), [`pseudo_online_way.py`](scripts/main/way/pseudo_online.py)). Each detector scores every `50 ms`; a trigger is an upward threshold crossing, followed by a `1 s` refractory period. Thresholds are set on out-of-fold training scores for at most `1` false alarm per minute, counted over all inter-trial time. A reach counts as detected if a trigger falls within `[−1.0, +0.15] s` of hand start (`[−0.5, +0.1] s` as a check). References: a timer that fires a fixed delay after LED onset, and a random detector with the same trigger rate.
+- **Slope test** ([`online.py`](src/onset_gain/online.py)). The latency of the first trigger after LED onset is regressed on reaction time, censored at `2 s`: a slope of `0` means the detector follows the LED, `1` that it follows the hand. The estimator is checked on simulated cue-locked and movement-locked streams.
+- **Gao et al. (2026) protocol** ([`gao_timer_way.py`](scripts/supplementary/way/gao_timer.py)). The LED timer scored under the event protocol of Gao, Cao and Ma (*IEEE Access*, 2026), for a like-for-like comparison with their per-participant results.
 
 ## Quickstart
 
@@ -60,17 +60,17 @@ Download the participant archives (`P1.zip`, ...) from [figshare](https://doi.or
 **Data check** (alignment, reaction times, rest minutes, QC figures):
 
 ```bash
-python main/window_auc_way.py data --participants 1,2,3 --check-only --out results/check
+python scripts/main/way/window_auc.py data --participants 1,2,3 --check-only --out results/check
 ```
 
 **Baseline** (nested CV for EMG, EEG and fusion, one participant at a time; about 30 s each on a CPU), then the cue-only reference and paired tests:
 
 ```bash
 for p in 1 2 3 4 5 6 7 8 9 10 11 12; do
-  python main/window_auc_way.py data --participants $p --out results/baseline/P$p
+  python scripts/main/way/window_auc.py data --participants $p --out results/baseline/P$p
 done
-python main/window_auc_way_merge.py data results/baseline
-python supplementary/plot_window_auc_way.py results/baseline/baseline_auc_errorbars.csv results/baseline/baseline.png
+python scripts/main/way/window_auc_merge.py data results/baseline
+python scripts/supplementary/way/plot_window_auc.py results/baseline/baseline_auc_errorbars.csv results/baseline/baseline.png
 ```
 
 Add `--rest all` to use all inter-trial time as rest instead of matched rest.
@@ -79,15 +79,15 @@ Add `--rest all` to use all inter-trial time as rest instead of matched rest.
 
 ```bash
 for stage in score evaluate summarize; do
-  python main/pseudo_online_way.py data results/baseline --out results/pseudo_online --stage $stage
+  python scripts/main/way/pseudo_online.py data results/baseline --out results/pseudo_online --stage $stage
 done
 ```
 
 **LED timer under the Gao et al. protocol** (reads the trial windows from the original archives):
 
 ```bash
-python supplementary/gao_timer_way.py data data/zips --out results/gao_timer
-python supplementary/gao_timer_way.py data data/zips --out results/gao_timer --summarize-only
+python scripts/supplementary/way/gao_timer.py data data/zips --out results/gao_timer
+python scripts/supplementary/way/gao_timer.py data data/zips --out results/gao_timer --summarize-only
 ```
 
 ## Roadmap

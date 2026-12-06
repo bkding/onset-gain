@@ -8,11 +8,11 @@ from sklearn.linear_model import LogisticRegression
 
 # Main-text scripts on the import path.
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'main'))
+sys.path.insert(0, str(ROOT / 'scripts' / 'main'))
 
 import detection_curves  # noqa: E402
-from reach_or_cue import gain  # noqa: E402
-from reach_or_cue.slots import clip_counts, stage2_clip, stage2_fit, stage2_logp  # noqa: E402
+from onset_gain import gain  # noqa: E402
+from onset_gain.slots import clip_counts, stage2_clip, stage2_fit, stage2_logp  # noqa: E402
 
 # Synthetic data.
 SEED  = 0

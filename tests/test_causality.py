@@ -13,15 +13,15 @@ import scipy.signal
 
 # Main-text scripts on the import path.
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'main'))
+sys.path.insert(0, str(ROOT / 'scripts' / 'main'))
 
 import information_gain  # noqa: E402
-from reach_or_cue import decoders, thapa, way  # noqa: E402
-from reach_or_cue.evaluation import make_model  # noqa: E402
-from reach_or_cue.features import F_MRCP, eeg_features, sample_at  # noqa: E402
-from reach_or_cue.ica import clean, load_cleaner  # noqa: E402
-from reach_or_cue.runs import load_runs  # noqa: E402
-from reach_or_cue.slots import LABELS, slot_labels  # noqa: E402
+from onset_gain import decoders, thapa, way  # noqa: E402
+from onset_gain.evaluation import make_model  # noqa: E402
+from onset_gain.features import F_MRCP, eeg_features, sample_at  # noqa: E402
+from onset_gain.ica import clean, load_cleaner  # noqa: E402
+from onset_gain.runs import load_runs  # noqa: E402
+from onset_gain.slots import LABELS, slot_labels  # noqa: E402
 
 # Replacement after t0.
 FILL     = 1e6   # signal units after loading (uV; WAY raw counts)
