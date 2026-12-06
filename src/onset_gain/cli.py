@@ -14,10 +14,16 @@ def add_dataset_args(parser, labels=True):
                             help='onset labels (default: audit on WAY, dataset on Thapa)')
 
 
+def add_holdout_arg(parser):
+    parser.add_argument('--holdout', help="'test': score the test runs with models trained on all "
+                                          "dev runs (read once, at unblinding); or a csv of "
+                                          "participant,run naming dev runs held out the same way")
+
+
 def add_stage2_args(parser):
     parser.add_argument('--stage2-c', type=float, default=C_STAGE2, help='second-stage C')
     parser.add_argument('--main-mode', choices=('loose', 'strict'),
-                        help='second-stage main mode (default per dataset)')
+                        help='second-stage main mode (default strict)')
     parser.add_argument('--score-clip', action='store_true',
                         help='clip first-stage scores to the second-stage training range')
 

@@ -24,7 +24,7 @@ def main():
     parser = argparse.ArgumentParser(description='Re-score cached pseudo-online triggers under '
                                                  'windows A, B and the Gao 2026 valid interval G.')
     parser.add_argument('online_dir', help='folder holding scores_P#.npz, thresholds_P#.csv and '
-                                           'lifts_P#.csv from pseudo_online_way.py')
+                                           'lifts_P#.csv from main/way/pseudo_online.py')
     parser.add_argument('--participants', default='1,2,3,4,5,6,7,8,9,10,11,12')
     parser.add_argument('--out', default='window_g_out')
     parser.add_argument('--stage', choices=('evaluate', 'summarize'), default='evaluate')

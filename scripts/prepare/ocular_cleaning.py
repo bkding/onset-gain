@@ -4,10 +4,11 @@ from pathlib import Path
 import pandas as pd
 
 from onset_gain import kueper, thapa
-from onset_gain.cli import add_dataset_args, participants
+from onset_gain.cli import add_dataset_args, add_holdout_arg, participants
 from onset_gain.way import load_lifts, load_series, split_runs
 from onset_gain.features import channel_index
 from onset_gain.ica import fit_ica, fit_regression, residual_corr, save_cleaner
+from onset_gain.runs import TEST, folds, pseudo_runs
 
 # Ocular references: Thapa EOG, frontal proxies elsewhere.
 PROXIES = {'way': ('Fp1', 'Fp2'), 'kueper': ('Fp1', 'Fp2', 'AF7', 'AF8')}
@@ -21,6 +22,7 @@ def main():
     parser.add_argument('--method', choices=('ica', 'regress'), default='ica')
     parser.add_argument('--out', default='ica_out')
     parser.add_argument('--stage', choices=('fit', 'summarize'), default='fit')
+    add_holdout_arg(parser)
     args = parser.parse_args()
 
     out_dir = Path(args.out)
@@ -49,9 +51,11 @@ def fit_participant(args, pid, out_dir):
         return
     runs = LOADERS[args.dataset](args, pid)
     keys = sorted(runs)
+    hold = {k for k in keys if runs[k]['holdout']} | pseudo_runs(args.holdout, pid)
+    if args.holdout is not None and not hold:
+        raise ValueError(f'{pid}: no held-out runs')
     rows = []
-    for held in keys:
-        train = [k for k in keys if k != held]
+    for held, train in folds(keys, hold):
         eeg0  = runs[keys[0]]['eeg']
         car   = args.dataset == 'way'
         if args.method == 'ica':
@@ -81,35 +85,39 @@ def fit_participant(args, pid, out_dir):
         print(f'  {pid} {held}: {row.get("n_excluded", "-")} removed, |r| '
               f'{b_mean:.3f} -> {a_mean:.3f}', flush=True)
     pd.DataFrame(rows).to_csv(out_dir / f'diagnostics_{pid}.csv', index=False)
-    print(f'{pid}: done, test runs untouched', flush=True)
+    print(f'{pid}: done, test runs {"cleaned" if args.holdout == TEST else "untouched"}',
+          flush=True)
 
 
 def load_way(args, pid):
     pdir = Path(args.data_root) / f'P{pid}'
     out  = {}
-    for run in split_runs(load_lifts(pdir, pid))[0]:
+    dev, test = split_runs(load_lifts(pdir, pid))
+    for run in dev + (test if args.holdout == TEST else []):
         eeg = load_series(pdir, pid, run)['eeg']
         car = eeg['sig'] - eeg['sig'].mean(axis=1, keepdims=True)
         out[run] = {'eeg': eeg, 'ref': car[:, channel_index(eeg['names'], PROXIES['way'])],
-                    'eog': None}
+                    'eog': None, 'holdout': run in test}
     return out
 
 
 def load_thapa(args, pid):
-    ev  = thapa.read_events(args.events, pid)
+    ev  = thapa.read_events(args.events, pid, test=args.holdout == TEST)
     out = {}
-    for (ses, run), _ in ev.groupby(['ses', 'run']):
+    for (ses, run), g in ev.groupby(['ses', 'run']):
         d = thapa.load_run(Path(args.data_root), pid, ses, run)
-        out[int(run)] = {'eeg': d['eeg'], 'ref': d['eog']['sig'], 'eog': d['eog']}
+        out[int(run)] = {'eeg': d['eeg'], 'ref': d['eog']['sig'], 'eog': d['eog'],
+                         'holdout': 'test' in g and bool(g['test'].eq(True).any())}
     return out
 
 
 def load_kueper(args, pid):
     out = {}
-    for r in kueper.dev_sets(pd.read_csv(args.events), pid).itertuples():
+    for r in kueper.dev_sets(pd.read_csv(args.events), pid, args.holdout == TEST).itertuples():
         eeg = kueper.load_set(Path(args.data_root), r.file)['eeg']
         out[int(r.set)] = {'eeg': eeg, 'eog': None,
-                           'ref': eeg['sig'][:, channel_index(eeg['names'], PROXIES['kueper'])]}
+                           'ref': eeg['sig'][:, channel_index(eeg['names'], PROXIES['kueper'])],
+                           'holdout': r.split == TEST}
     return out
 
 

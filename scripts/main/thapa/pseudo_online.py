@@ -52,6 +52,8 @@ def main():
     parser.add_argument('--exclude-manual', action='store_true')
     parser.add_argument('--labels', choices=('dataset', 'audit'), default='dataset')
     parser.add_argument('--ica', help='folder holding fold-wise cleaner_<sub>_<run>.npz')
+    parser.add_argument('--causal-sample', action='store_true',
+                        help='features at the last sample at or before each grid point')
     args = parser.parse_args()
 
     out_dir = Path(args.out)
@@ -61,7 +63,7 @@ def main():
         if args.stage == 'score':
             score_subject(Path(args.data_root), Path(args.events_dir), Path(args.baseline_dir),
                           sub, out_dir, args.target_fp, args.exclude_manual, args.labels,
-                          args.ica)
+                          args.ica, args.causal_sample)
         elif args.stage == 'evaluate':
             evaluate_subject(sub, out_dir)
     if args.stage == 'summarize':
@@ -69,7 +71,7 @@ def main():
 
 
 def score_subject(root, events_dir, baseline_dir, sub, out_dir, target_fp, exclude_manual,
-                  labels='dataset', ica=None):
+                  labels='dataset', ica=None, causal=False):
     if (out_dir / f'scores_P{sub}.npz').exists():
         print(f'sub-{sub:02d}: scores cached')
         return
@@ -85,7 +87,8 @@ def score_subject(root, events_dir, baseline_dir, sub, out_dir, target_fp, exclu
         keep = ~ev['manual'] if exclude_manual else None
         d    = load_run(root, sub, ses, run)
         t, label = label_times(d['duration'], ev, TRAIN_REST, keep)
-        X = pd.concat([eeg_features(d['eeg'], t), eog_features(d['eog'], t)], axis=1)
+        X = pd.concat([eeg_features(d['eeg'], t, causal=causal),
+                       eog_features(d['eog'], t, causal)], axis=1)
         data[run] = {'t': t, 'label': label, 'X': X,
                      'prep': prep_windows(ev, t, *WINDOWS[MAIN_WINDOW], keep)}
         if ica is not None:
@@ -103,7 +106,7 @@ def score_subject(root, events_dir, baseline_dir, sub, out_dir, target_fp, exclu
         train_runs = [r for r in runs if r != held]
         if ica is not None:
             cleaner = load_cleaner(ica, sub, held)
-            data    = {run: clean_features(d, cleaner) for run, d in data.items()}
+            data    = {run: clean_features(d, cleaner, causal=causal) for run, d in data.items()}
         for fset in fsets:
             cols = [c for c in data[held]['X'].columns if c.startswith(PREFIX[fset])]
             hit  = c_table.loc[(c_table['held_run'] == held) & (c_table['features'] == fset),

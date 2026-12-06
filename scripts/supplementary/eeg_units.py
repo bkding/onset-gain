@@ -20,9 +20,11 @@ def main():
                                                  'channel SD by band on the first dev run.')
     parser.add_argument('--way-data', required=True)
     parser.add_argument('--thapa-data', required=True)
-    parser.add_argument('--thapa-events', required=True, help='events_dev.csv from onsets_thapa.py')
+    parser.add_argument('--thapa-events', required=True,
+                        help='events_dev.csv from prepare/thapa/onsets.py')
     parser.add_argument('--kueper-data', required=True)
-    parser.add_argument('--kueper-split', required=True, help='split.csv from split_kueper.py')
+    parser.add_argument('--kueper-split', required=True,
+                        help='split.csv from prepare/kueper/split.py')
     parser.add_argument('--out', required=True)
     args = parser.parse_args()
     out = Path(args.out)

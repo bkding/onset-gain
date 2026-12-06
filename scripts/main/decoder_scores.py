@@ -6,13 +6,13 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score
 
-from onset_gain.cli import add_dataset_args, add_stage2_args, participants
-from onset_gain.decoders import (DECODERS, decimation, decoder_input, fit_eegnet,
+from onset_gain.cli import add_dataset_args, add_holdout_arg, add_stage2_args, participants
+from onset_gain.decoders import (DECODERS, TIME_BLOCKS, decimation, decoder_input, fit_eegnet,
                                    fit_eegnet_inner, fit_xdawn, unmix, window_ends)
 from onset_gain.evaluation import block_ids
-from onset_gain.gain import gain_subject, main_mode
+from onset_gain.gain import gain_subject
 from onset_gain.ica import load_cleaner
-from onset_gain.runs import load_runs
+from onset_gain.runs import TEST, folds, held_out, load_runs
 from onset_gain.slots import LABELS, slot_labels
 
 # First-stage fitters per decoder.
@@ -34,6 +34,7 @@ def main():
                         help='EEGNet with inner networks only: training runs scored out of '
                              'sample, held-out run scored by the mean inner logit')
     add_stage2_args(parser)
+    add_holdout_arg(parser)
     args = parser.parse_args()
     assert not args.inner or args.decoder == 'eegnet', '--inner is for EEGNet'
 
@@ -59,14 +60,18 @@ def fit_subject(args, pid, out_dir):
     if not todo:
         print(f'{pid}: cached')
         return
-    units = load_runs(args.dataset, args.data_root, pid, args.events, args.labels)
+    units = load_runs(args.dataset, args.data_root, pid, args.events, args.labels,
+                      holdout=args.holdout)
     runs  = sorted(units)
+    outer = folds(runs, held_out(units))
     print(f'{pid}: loaded runs {runs}, keys {todo}', flush=True)
 
     # Labels; causal band-pass and anti-alias filter of the referenced EEG at the native rate.
     arrays, logs = dict(old), []
     for r in runs:
         arrays[f't|{r}'] = units[r]['t']
+        if units[r]['holdout']:
+            arrays[f'holdout|{r}'] = np.array(True)
         for k in todo:
             arrays[f'lab|{k}|{r}'] = slot_labels(units[r]['t'], units[r]['moves'],
                                                  units[r]['rs'], *LABELS[k])[0]
@@ -74,15 +79,14 @@ def fit_subject(args, pid, out_dir):
     assert all(units[r]['eeg']['fs'] == fs for r in runs), 'runs differ in sampling rate'
     step = decimation(fs, cfg)
     filt = {}
+    car  = load_cleaner(args.ica, pid, outer[0][0])['car']
     for r in runs:
-        car     = load_cleaner(args.ica, pid, r)['car']
         filt[r] = decoder_input(units[r]['eeg'], args.low, cfg, car)
         units[r]['eeg'] = None
     ends = {r: window_ends(units[r]['t'], fs) for r in runs}
 
-    strict = main_mode(args) == 'strict'
-    for held in runs:
-        train = [r for r in runs if r != held]
+    strict = args.dataset in TIME_BLOCKS
+    for held, train in outer:
         cl    = load_cleaner(args.ica, pid, held)
         sig   = {r: unmix(filt[r], cl) for r in runs}
         if len(train) == 1:
@@ -111,7 +115,8 @@ def fit_subject(args, pid, out_dir):
         np.savez_compressed(path, **arrays)
     prev = pd.read_csv(log_path, dtype={'key': str}) if log_path.exists() else None
     pd.concat([prev, pd.DataFrame(logs)]).to_csv(log_path, index=False)
-    print(f'{pid}: done, test runs untouched', flush=True)
+    print(f'{pid}: done, test runs {"scored" if args.holdout == TEST else "untouched"}',
+          flush=True)
 
 
 if __name__ == '__main__':

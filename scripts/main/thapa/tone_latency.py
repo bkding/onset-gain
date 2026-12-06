@@ -18,7 +18,7 @@ BAD_SESSIONS = {(10, 1)} # (sub, ses), events.tsv tone mismatch
 def main():
     parser = argparse.ArgumentParser(description='Thapa start tone to movement onset: spread per '
                                                  'subject and position in the Gazea 2026 windows.')
-    parser.add_argument('events_dir', help='folder holding trials.csv from events_thapa.py')
+    parser.add_argument('events_dir', help='folder holding trials.csv from prepare/thapa/events.py')
     parser.add_argument('--out', required=True)
     args = parser.parse_args()
     out_dir = Path(args.out)

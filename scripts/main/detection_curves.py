@@ -9,12 +9,12 @@ import numpy as np
 import pandas as pd
 
 from onset_gain import kueper, thapa, timing
-from onset_gain.cli import add_dataset_args, add_stage2_args, participants
+from onset_gain.cli import add_dataset_args, add_holdout_arg, add_stage2_args, participants
 from onset_gain.gain import load_scores, main_mode, stage2_train
 from onset_gain.ica import load_cleaner
 from onset_gain.online import (N_RANDOM, choose_threshold, detect_events, flip_p, prep_windows,
                                  random_events, score_events)
-from onset_gain.runs import load_runs
+from onset_gain.runs import TEST, folds, load_runs
 from onset_gain.slots import boot_ci, clip_counts, stage2_fit, stage2_logp
 from onset_gain.way import MAIN_LABELS, load_lifts
 
@@ -68,9 +68,15 @@ def main():
     parser.add_argument('--from-dir', help='actual stage: folder holding operating_points.csv')
     parser.add_argument('--scores-extra', help='more score folders, comma-separated, read after '
                                                'the main one (no new detectors)')
+    parser.add_argument('--causal-sample', action='store_true',
+                        help='timing-model source: features at the last sample at or before '
+                             'each grid point')
+    add_holdout_arg(parser)
     args = parser.parse_args()
     assert not (args.score_clip and args.source == 'timing_model'), \
         '--score-clip needs --source information_gain'
+    assert not (args.holdout and args.source == 'timing_model'), \
+        '--holdout needs --source information_gain'
     if args.fp_levels:
         _set_levels(tuple(float(x) for x in args.fp_levels.split(',')))
 
@@ -128,14 +134,16 @@ def fit_subject(args, pid, out_dir):
     if 'clip' in scores:
         pd.DataFrame(scores['clip'], columns=CLIP_COLS).to_csv(out_dir / f'clip_{pid}.csv',
                                                                index=False)
-    print(f'{pid}: done, test runs untouched', flush=True)
+    print(f'{pid}: done, test runs {"scored" if args.holdout == TEST else "untouched"}',
+          flush=True)
 
 
 def timing_model_scores(args, pid):
     # Cached timing-model held-out scores; training-run scores rebuilt with each fold's cached C.
     z     = np.load(Path(args.scores) / f'scores_{pid}.npz')
     thr   = pd.read_csv(Path(args.scores) / f'thresholds_{pid}.csv')
-    units = load_runs(args.dataset, args.data_root, pid, args.events, args.labels)
+    units = load_runs(args.dataset, args.data_root, pid, args.events, args.labels,
+                      args.causal_sample)
     runs  = sorted(units)
     for r in runs:
         assert np.array_equal(units[r]['t'], z[f't|{r}']), 'grid differs from the timing model'
@@ -143,7 +151,7 @@ def timing_model_scores(args, pid):
     for held in runs:
         train   = [r for r in runs if r != held]
         cleaner = load_cleaner(args.ica, pid, held)
-        X = {r: timing.unit_features(units[r], cleaner) for r in runs}
+        X = {r: timing.unit_features(units[r], cleaner, args.causal_sample) for r in runs}
         for det in DETECTORS[args.dataset]:
             row = thr[(thr['held'] == held) & (thr['model'] == det)]
             if f'{det}|{held}' not in z.files or row.empty:
@@ -160,6 +168,7 @@ def slot_scores(args, pid, key='det'):
     more   = args.scores_extra.split(',') if args.scores_extra else []
     arr    = load_scores([args.scores] + more + _extra_dirs(args), pid)
     runs   = sorted(int(k.split('|')[1]) for k in arr if k.startswith('t|'))
+    outer  = folds(runs, {r for r in runs if f'holdout|{r}' in arr})
     mode   = main_mode(args)
     strict = mode == 'strict'
     out    = {'t': {r: arr[f't|{r}'] for r in runs}, 'det': {}}
@@ -167,8 +176,7 @@ def slot_scores(args, pid, key='det'):
     clip   = [] if args.score_clip else None
     for det in names:
         per = {}
-        for held in runs:
-            train = [r for r in runs if r != held]
+        for held, train in outer:
             src   = lambda m, r: (arr.get(f'blk|{m}|{key}|{held}|{r}') if strict
                                   else arr.get(f'{m}|{key}|{r}'))
             if det in STAGE2 or det.startswith('Time+'):
@@ -204,13 +212,14 @@ def slot_scores(args, pid, key='det'):
 
 
 def preps_way(args, pid, grids):
-    ev = load_lifts(Path(args.data_root) / f'P{pid}', pid, args.labels or MAIN_LABELS)
+    ev = load_lifts(Path(args.data_root) / f'P{pid}', pid, args.labels or MAIN_LABELS,
+                    args.holdout == TEST)
     return {r: {w: prep_windows(ev[ev['run'] == r], t, pre, post)
                 for w, (pre, post, _) in WINDOWS.items()} for r, t in grids.items()}
 
 
 def preps_thapa(args, pid, grids):
-    ev_all = thapa.read_events(args.events, pid, args.labels)
+    ev_all = thapa.read_events(args.events, pid, args.labels, args.holdout == TEST)
     out = {}
     for (_, run), ev in ev_all.groupby(['ses', 'run']):
         if int(run) not in grids:
@@ -224,7 +233,7 @@ def preps_thapa(args, pid, grids):
 
 def preps_kueper(args, pid, grids):
     out = {}
-    for r in kueper.dev_sets(pd.read_csv(args.events), pid).itertuples():
+    for r in kueper.dev_sets(pd.read_csv(args.events), pid, args.holdout == TEST).itertuples():
         mk = kueper.read_markers(Path(args.data_root) / r.file)
         mv = kueper.movements(mk, 's22')
         t  = grids[int(r.set)]

@@ -6,7 +6,7 @@ import pandas as pd
 from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
-from onset_gain.cli import add_dataset_args, add_stage2_args, participants
+from onset_gain.cli import add_dataset_args, add_holdout_arg, add_stage2_args, participants
 from onset_gain.config import N_BLOCKS, N_THREADS
 from onset_gain.evaluation import C_GRID, block_ids, make_model
 from onset_gain.features import F_MRCP, eeg_features
@@ -14,7 +14,7 @@ from onset_gain.gain import gain_subject, main_mode
 from onset_gain.ica import clean, load_cleaner
 from onset_gain.inject import inject_onsets
 from onset_gain.online import flip_p
-from onset_gain.runs import load_runs
+from onset_gain.runs import TEST, folds, held_out, load_runs
 from onset_gain.slots import LABELS, POST_KEYS, PRE_KEYS, boot_ci, holm, slot_labels
 from onset_gain.thapa import eog_features
 from onset_gain.timing import N_KNOTS, STATES, TIME_SPEC, make_timing_model
@@ -43,6 +43,7 @@ def main():
     add_stage2_args(parser)
     parser.add_argument('--causal-sample', action='store_true',
                         help='features at the last sample at or before each grid point')
+    add_holdout_arg(parser)
     args = parser.parse_args()
 
     out_dir = Path(args.out)
@@ -66,8 +67,10 @@ def fit_subject(args, pid, out_dir):
     ds      = args.dataset
     signals = tuple(args.signals.split(',')) if args.signals else SIGNALS[ds]
     keys    = tuple(args.keys.split(',')) if args.keys else tuple(LABELS)
-    units   = load_runs(ds, args.data_root, pid, args.events, args.labels, args.causal_sample)
+    units   = load_runs(ds, args.data_root, pid, args.events, args.labels, args.causal_sample,
+                        args.holdout)
     runs    = sorted(units)
+    hold    = held_out(units)
     print(f'{pid}: loaded runs {runs}', flush=True)
 
     # Labels per key and run.
@@ -82,6 +85,8 @@ def fit_subject(args, pid, out_dir):
                                'n_pos': int((y == 1).sum()), 'n_neg': int((y == 0).sum())})
     for r in runs:
         arrays[f't|{r}'] = units[r]['t']
+    for r in hold:
+        arrays[f'holdout|{r}'] = np.array(True)
 
     # Synthetic potentials added before cleaning.
     if args.inject:
@@ -102,8 +107,7 @@ def fit_subject(args, pid, out_dir):
 
     timing_src = np.load(Path(args.timing_from) / f'oos_{pid}.npz') if args.timing_from else None
     c_rows = []
-    for held in runs:
-        train = [r for r in runs if r != held]
+    for held, train in folds(runs, hold):
         feats = dict(fixed)
         if 'EEG' in signals or 'EEG+EMG' in signals:
             cleaner = load_cleaner(args.ica, pid, held)
@@ -145,7 +149,8 @@ def fit_subject(args, pid, out_dir):
     np.savez_compressed(out_dir / f'oos_{pid}.npz', **arrays)
     pd.DataFrame(label_rows).to_csv(out_dir / f'labels_{pid}.csv', index=False)
     pd.DataFrame(c_rows).to_csv(out_dir / f'c_{pid}.csv', index=False)
-    print(f'{pid}: done, test runs untouched', flush=True)
+    print(f'{pid}: done, test runs {"scored" if args.holdout == TEST else "untouched"}',
+          flush=True)
 
 
 def summarize(args, pids, out_dir):

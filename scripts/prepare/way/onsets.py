@@ -44,14 +44,19 @@ def main():
                                                  'and validation gates.')
     parser.add_argument('data_root', help='folder holding P1, P2, ... subfolders')
     parser.add_argument('zip_root', help='folder holding the original P#.zip files')
-    parser.add_argument('long_rt_trials', help='trials.csv from long_rt_way.py')
+    parser.add_argument('long_rt_trials', help='trials.csv from prepare/way/long_rt.py')
     parser.add_argument('--participants', default='1,2,3,4,5,6,7,8,9,10,11,12')
     parser.add_argument('--out', default='onsets_audit_out')
+    parser.add_argument('--holdout', choices=('test',),
+                        help='label the test series with the frozen rule (once, at unblinding)')
     args = parser.parse_args()
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     pids = [int(p) for p in args.participants.split(',')]
+    if args.holdout == 'test':
+        label_test(Path(args.data_root), pids, out_dir)
+        return
     trials = []
     for pid in pids:
         pdir = Path(args.data_root) / f'P{pid}'
@@ -67,6 +72,33 @@ def main():
                           out_dir)
     _plot_slow(trials, Path(args.data_root), out_dir)
     print('\nGATES PASSED' if gates else '\nGATES FAILED')
+
+
+def label_test(root, pids, out_dir):
+    # Test series: the audit rule alone, validation on the dev series only.
+    trials = []
+    for pid in pids:
+        pdir  = root / f'P{pid}'
+        lifts = _all_lifts(pdir, pid)
+        rows  = []
+        for run in split_runs(lifts)[1]:
+            ev    = lifts[lifts['run'] == run].sort_values('lift')
+            kin   = load_series(pdir, pid, run)['kin']
+            speed = wrist_speed(kin)
+            fs    = kin['fs']
+            for _, e in ev.iterrows():
+                i_led, i_touch = (int(np.floor(fs * e[c] + 0.5)) for c in ('led', 'touch'))
+                rows.append({'pid': pid, 'run': run, 'lift': int(e['lift']), 'led': e['led'],
+                             'dataset': e['dataset'],
+                             **onset_audit(speed, fs, i_led, i_touch)})
+            print(f'P{pid} S{run}: {len(ev)} test trials', flush=True)
+        t = pd.DataFrame(rows)
+        t[['run', 'lift', 'onset']].to_csv(pdir / f'P{pid}_onsets_audit_test.csv', index=False)
+        trials.append(t)
+    trials = pd.concat(trials, ignore_index=True)
+    trials['excluded'] = trials['onset'].isna()
+    trials.to_csv(out_dir / 'onsets_audit_test.csv', index=False)
+    print(trials.groupby('pid')['excluded'].agg(['size', 'sum']).to_string())
 
 
 def label_participant(pdir, pid, zpath):

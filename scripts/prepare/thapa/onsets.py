@@ -40,6 +40,8 @@ def main():
     parser.add_argument('--subjects', default=','.join(str(s) for s in PARTICIPANTS['thapa']))
     parser.add_argument('--out', default='thapa_onsets_out')
     parser.add_argument('--stage', choices=('detect', 'summarize'), default='detect')
+    parser.add_argument('--holdout', choices=('test',),
+                        help='label the test runs with the dev floor (once, at unblinding)')
     args = parser.parse_args()
 
     out_dir = Path(args.out)
@@ -49,27 +51,29 @@ def main():
     split = pd.read_csv(args.split)
     if args.stage == 'detect':
         for sub in subs:
-            detect_subject(Path(args.data_root), table, split, sub, out_dir)
+            detect_subject(Path(args.data_root), table, split, sub, out_dir,
+                           args.holdout == 'test')
     else:
         summarize(subs, Path(args.data_root), out_dir)
 
 
-def detect_subject(root, table, split, sub, out_dir):
-    if (out_dir / f'events_sub{sub:02d}.csv').exists():
+def detect_subject(root, table, split, sub, out_dir, test=False):
+    name = f'events_{"test_" if test else ""}sub{sub:02d}.csv'
+    if (out_dir / name).exists():
         print(f'sub-{sub:02d}: cached')
         return
     dev  = split[(split['sub'] == sub) & (split['split'] == 'dev')]
-    runs = []
-    for r in dev.itertuples():
-        ev  = load_events(table, sub, r.ses, r.mat_run)
-        acc = load_run(root, sub, r.ses, r.bids_run)['acc']['sig']
-        a   = lowpass_acc(acc, FS)
-        runs.append((r, ev, jerk(a, FS), a))
+    runs = [_accel(root, table, sub, r) for r in dev.itertuples()]
 
-    # Subject floor from the pre-tone baselines.
+    # Subject floor from the pre-tone baselines of the dev runs.
     base_thr = np.concatenate([[_rest_level(j, e.tone) for e in ev.itertuples()]
                                for _, ev, j, _ in runs])
     floor, base_max = FLOOR_REL * np.nanmedian(base_thr), BASE_MAX * np.nanmedian(base_thr)
+
+    # Test runs at unblinding, with the dev floor.
+    if test:
+        held = split[(split['sub'] == sub) & (split['split'] == 'test')]
+        runs = [_accel(root, table, sub, r) for r in held.itertuples()]
 
     parts = []
     for r, ev, j, a in runs:
@@ -88,8 +92,9 @@ def detect_subject(root, table, split, sub, out_dir):
     t = pd.concat(parts, ignore_index=True)
     t['floor'] = floor
     t['label_minus_audit'] = t['onset'] - t['audit_onset']
-    t.to_csv(out_dir / f'events_sub{sub:02d}.csv', index=False)
-    print(f'sub-{sub:02d}: dev runs {sorted(dev["bids_run"])}, test runs untouched', flush=True)
+    t.to_csv(out_dir / name, index=False)
+    print(f'sub-{sub:02d}: dev runs {sorted(dev["bids_run"])}, '
+          f'test runs {"labelled" if test else "untouched"}', flush=True)
 
 
 def summarize(subs, root, out_dir):
@@ -247,6 +252,13 @@ def _plot_hist(v, out_dir):
     fig.tight_layout()
     fig.savefig(out_dir / 'audit_hist.png', dpi=150, facecolor=SURFACE)
     plt.close(fig)
+
+
+def _accel(root, table, sub, r):
+    ev  = load_events(table, sub, r.ses, r.mat_run)
+    acc = load_run(root, sub, r.ses, r.bids_run)['acc']['sig']
+    a   = lowpass_acc(acc, FS)
+    return r, ev, jerk(a, FS), a
 
 
 if __name__ == '__main__':

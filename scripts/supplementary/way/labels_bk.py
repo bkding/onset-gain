@@ -14,7 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description='WAY labels with the Botzer and Karniel onset in '
                                                  'place of the audit onset, written next to the '
                                                  'audit labels.')
-    parser.add_argument('onsets_bk', help='onsets_bk.csv from onset_method_way.py')
+    parser.add_argument('onsets_bk', help='onsets_bk.csv from supplementary/way/onset_method.py')
     parser.add_argument('data_root', help='WAY data folder holding P#_onsets_audit.csv')
     parser.add_argument('--out', required=True)
     args = parser.parse_args()

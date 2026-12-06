@@ -17,8 +17,8 @@ COMPARISONS = {'Time|-':         ((), ('Time',)),
                'xDAWN|Time':     (('Time',), ('xDAWN',)),
                'EEGNet|Time':    (('Time',), ('EEGNet',))}
 
-# Second stage: main mode per dataset; strict values are kept everywhere as a leak check.
-MAIN_MODE = {'way': 'loose', 'thapa': 'loose', 'kueper': 'strict'}
+# Second stage: strict nesting is the main mode; loose values are kept as a comparison.
+MAIN_MODE = 'strict'
 
 # Held-out values outside the second-stage training range, with --score-clip only.
 CLIP_COLS = ('pid', 'key', 'comparison', 'mode', 'held', 'stage', 'column', 'n', 'n_low', 'n_high',
@@ -109,7 +109,7 @@ def stage2_train(arr, runs, held, k, models, mode):
     # Out-of-sample values on the training runs (loose), or block values inside the fold (strict).
     Zs, ys = [], []
     for r in runs:
-        if r == held:
+        if r == held or f'holdout|{r}' in arr:
             continue
         if mode == 'loose':
             keys = [f'{m}|{k}|{r}' for m in models]
@@ -131,7 +131,7 @@ def stage2_train(arr, runs, held, k, models, mode):
 
 
 def main_mode(args):
-    return args.main_mode or MAIN_MODE[args.dataset]
+    return args.main_mode or MAIN_MODE
 
 
 def load_scores(dirs, pid):

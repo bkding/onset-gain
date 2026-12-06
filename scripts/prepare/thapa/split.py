@@ -9,8 +9,8 @@ def main():
     parser = argparse.ArgumentParser(description='Thapa dev/test split from the trial table, '
                                                  'before any signal is read: the last run of each '
                                                  'session is the test run.')
-    parser.add_argument('datatable', help='datatable.csv from datatable_thapa.py')
-    parser.add_argument('runs', help='runs.csv from events_thapa.py')
+    parser.add_argument('datatable', help='datatable.csv from prepare/thapa/datatable.py')
+    parser.add_argument('runs', help='runs.csv from prepare/thapa/events.py')
     parser.add_argument('--out', required=True)
     args = parser.parse_args()
     out = Path(args.out)

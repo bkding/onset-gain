@@ -1,104 +1,82 @@
 # onset-gain
 
-*Causal EEG / EMG reach-onset detection*
+*How much does a movement-onset detector add beyond the timing of the task?*
 
-### ESE 5420 - Statistics for Data Science &nbsp;·&nbsp; University of Pennsylvania
+EEG and EMG detectors are often reported to anticipate the onset of a movement. In cued or paced tasks, though, when a movement will happen is partly predictable from the task's timing alone: the time since a cue, a start tone or the last movement. onset-gain measures what a detector adds beyond that timing. It fits a timing-only baseline, scores the detector's information gain over that baseline at each lead time before onset, and compares detectors at their actual false-alarm rate against a timing detector and a random detector with the same trigger rate.
 
-**Bokang Ding** &nbsp;·&nbsp; Team Dyn (Solo)
+> **Status:** the development-set analyses of three public datasets are complete. The held-out test sets have not been opened; they will be scored once, after the analysis plan is pre-registered. The code here reproduces the paper. A general evaluation interface for any detector is the next goal (see [Roadmap](#roadmap)).
 
-Does EEG detect the reach, or the cue? This project asks whether EEG lets a detector recognise an upcoming reach earlier than EMG alone when every detector is strictly causal and held to the same false-alarm rate, and whether any extra lead follows the movement or the visual go cue. It uses the public WAY-EEG-GAL grasp-and-lift dataset, with hand start from 3-D hand kinematics as an answer key independent of both signals.
+## Method
 
-> **Status: in progress.** All 12 participants, development series only; the test series have not been opened. The pseudo-online detector, the cue references and the slope test are implemented, and their results will be added once the test series are scored.
+All filters and features are causal, and thresholds are set on training runs only.
 
-<p align="center">
-  <img src="assets/baseline.png" width="100%">
-  <br>
-  <b>Fig. 1.</b> Window AUC (0.5 s before hand start vs. matched rest) on held-out development series. P1–P12: mean ± SE over 7 folds; mean: two-level bootstrap 95% CI.
-</p>
+- **Timing model** ([`timing.py`](src/onset_gain/timing.py)). A discrete-time hazard model on task-timing variables, with restricted cubic splines.
+- **Lead slots** ([`slots.py`](src/onset_gain/slots.py)). Slots of 0.1 s that end u = −1.0, −0.75, −0.5, −0.3, −0.2, −0.1 and 0 s before onset.
+- **Information gain ΔI(u)** ([`gain.py`](src/onset_gain/gain.py), [`information_gain.py`](scripts/main/information_gain.py)). Each signal (timing, linear EEG, EMG, EEGNet) gives out-of-fold scores; a second-stage logistic regression combines them with the timing scores, strictly nested, with first-stage scores clipped to its training range. The gain is the held-out log-likelihood difference in bits per trial.
+- **Detection** ([`online.py`](src/onset_gain/online.py), [`detection_curves.py`](scripts/main/detection_curves.py)). Pseudo-online triggers with a 1 s refractory period, thresholds at the actual false-alarm rate on training runs, hits strictly before onset. References: the timing detector and a rate-matched random detector.
+- **Checks.** A positive control (EMG on WAY-EEG-GAL), synthetic onset potentials of known amplitude injected into the EEG to find the smallest detectable one ([`inject.py`](src/onset_gain/inject.py)), and a causality test: replacing signals and events after t₀ leaves every output at or before t₀ unchanged ([`test_causality.py`](tests/test_causality.py)).
 
-## Results (preliminary)
+## Data
 
-Nested leave-one-series-out cross-validation on 7 development series per participant.
+Three public datasets, from a tightly cued task to a self-paced one:
 
-| | EMG-only (baseline) | EEG-only | Fusion | Fusion − EMG |
-| :-- | :-: | :-: | :-: | :-: |
-| **Mean of P1–P12 (95% CI)** | 0.708 [0.669, 0.751] | 0.652 [0.619, 0.686] | 0.742 [0.704, 0.785] | +0.034 [0.017, 0.052] |
+| Dataset | Task | Participants | Download | Place it at |
+| :-- | :-- | :-: | :-- | :-- |
+| WAY-EEG-GAL ([Luciw et al., 2014](https://doi.org/10.1038/sdata.2014.47)) | grasp and lift after an LED cue | 12 | [figshare](https://doi.org/10.6084/m9.figshare.988376) | `raw/WAY-EEG-GAL/P1.zip` … `P12.zip` |
+| Thapa et al. ([2025](https://doi.org/10.1038/s41597-025-06039-9)) | reach and grasp, timed freely after a start tone | 23 | [figshare](https://doi.org/10.6084/m9.figshare.28632599) | `raw/Thapa/Freewill_EEG_Reaching_Grasping.zip`, and unzipped into `data/thapa/` |
+| Kueper et al. ([Zenodo](https://doi.org/10.5281/zenodo.17940098)) | self-paced unilateral movements | 14 | [Zenodo](https://doi.org/10.5281/zenodo.17940098) | `EEG_dataset.zip` unzipped into `data/kueper/` |
 
-Fusion is above EMG-only for all 12 participants (paired sign-flip test over all 4,096 sign patterns, p = 0.0005), and EEG-only is below EMG-only for 10 of 12 (p = 0.015). Per-participant values are in Fig. 1.
+`reproduce.sh` looks for `raw/` and `data/` next to the repository (`../raw`, `../data`); `--raw` and `--data` point elsewhere. It extracts the WAY-EEG-GAL archives itself.
 
-The choice of rest windows matters. When rest is taken from all inter-trial time, most of it comes from the long waits of the surface and mixed series, and EEG partly learns "long wait vs. near a reach" rather than movement preparation. Rest is therefore taken from the 1 s before each LED onset in every series.
+## Reproduce
 
-## Pipeline
-
-The data come from [WAY-EEG-GAL](https://doi.org/10.6084/m9.figshare.988376) (Luciw et al., 2014): 12 participants, 3,936 grasp-and-lift trials, `32`-channel EEG and hand kinematics at `500 Hz`, and `5`-channel EMG at `4 kHz`.
-
-- **Alignment** ([`way.py`](src/onset_gain/way.py)). Event times are relative to a window that starts `2 s` before LED onset, so series time = `StartTime − LEDOn + event`, checked against the recorded LED channel (within `2 ms`).
-- **Labels** ([`way.py`](src/onset_gain/way.py)). A decision every `50 ms`. Positive: the `0.5 s` before hand start. Rest: the `1 s` before each LED onset, at least `0.5 s` after the previous hand stop. Lifts with reaction time below `0.1 s` are excluded.
-- **Features** ([`features.py`](src/onset_gain/features.py)). All filters are causal. EMG: `20 Hz` high-pass, rectification, `5 Hz` envelope, log, at lags `0` and `100 ms`. EEG: common average reference, `0.05–5 Hz` slow potentials on seven central channels at lags `0–400 ms`, and μ/β log power on C3, Cz, C4. Fusion concatenates both.
-- **Model** ([`evaluation.py`](src/onset_gain/evaluation.py)). Standardization and L2 logistic regression with balanced class weights; `C` chosen by inner leave-one-series-out CV within each training fold.
-- **Split** ([`way.py`](src/onset_gain/way.py)). Per participant, the last weight series and the last surface/mixed series are held out as the test set and used once. The other 7 series are cross-validated one series at a time.
-- **QC** ([`qc.py`](src/onset_gain/qc.py)). Hand speed, EMG envelopes and slow potentials averaged around hand start, one figure per participant.
-- **Cue-only reference** ([`window_auc_way_merge.py`](scripts/main/way/window_auc_merge.py)). Scores each decision time by whether the trial's LED is lit, with no training, and compares all detectors by paired sign-flip tests across participants.
-- **Pseudo-online detection** ([`online.py`](src/onset_gain/online.py), [`pseudo_online_way.py`](scripts/main/way/pseudo_online.py)). Each detector scores every `50 ms`; a trigger is an upward threshold crossing, followed by a `1 s` refractory period. Thresholds are set on out-of-fold training scores for at most `1` false alarm per minute, counted over all inter-trial time. A reach counts as detected if a trigger falls within `[−1.0, +0.15] s` of hand start (`[−0.5, +0.1] s` as a check). References: a timer that fires a fixed delay after LED onset, and a random detector with the same trigger rate.
-- **Slope test** ([`online.py`](src/onset_gain/online.py)). The latency of the first trigger after LED onset is regressed on reaction time, censored at `2 s`: a slope of `0` means the detector follows the LED, `1` that it follows the hand. The estimator is checked on simulated cue-locked and movement-locked streams.
-- **Gao et al. (2026) protocol** ([`gao_timer_way.py`](scripts/supplementary/way/gao_timer.py)). The LED timer scored under the event protocol of Gao, Cao and Ma (*IEEE Access*, 2026), for a like-for-like comparison with their per-participant results.
-
-## Quickstart
-
-Requires **Python 3.12+**:
+Requires Python 3.12; the EEGNet steps need a CUDA GPU.
 
 ```bash
-git clone https://github.com/bkding/reach-or-cue.git
-cd reach-or-cue
-python3 -m venv .venv
+git clone https://github.com/bkding/onset-gain.git
+cd onset-gain
+python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e .
+bash reproduce.sh --raw ../raw --data ../data --out ../results/reproduce
 ```
 
-Download the participant archives (`P1.zip`, ...) from [figshare](https://doi.org/10.6084/m9.figshare.988376) into `data/zips/`, and extract `HS_P#_S1.mat` to `HS_P#_S9.mat` and `P#_AllLifts.mat` into `data/P#/`.
+`reproduce.sh` runs every step from the raw archives to the tables and figures of the paper, with thread counts fixed per step. A finished step is skipped on the next run, and each step writes a `RUN.md` with its commands and code version. `--list` prints the steps, `--dry-run` prints the commands, and a step name or pattern (`'main.*'`) runs only those steps. `--clip off` gives the version without second-stage clipping.
 
-**Data check** (alignment, reaction times, rest minutes, QC figures):
+The held-out test runs are read only with `--holdout test`, which writes to `<out>/held_test/`. It is meant to run once, after the analysis is frozen.
 
-```bash
-python scripts/main/way/window_auc.py data --participants 1,2,3 --check-only --out results/check
+## Repository layout
+
+```
+reproduce.sh            raw archives → all tables and figures; --holdout test scores the test sets
+src/onset_gain/         the package: methods, and readers for the three datasets
+scripts/prepare/        extraction, events, onset labels, dev/test splits, ocular cleaning
+scripts/main/           analyses of the paper, then tables.py and figures.py
+scripts/supplementary/  supplementary analyses and tables
+tests/                  causality and clipping tests
 ```
 
-**Baseline** (nested CV for EMG, EEG and fusion, one participant at a time; about 30 s each on a CPU), then the cue-only reference and paired tests:
+Scripts used for all three datasets sit at the top of each `scripts/` folder; the others sit in `way/`, `thapa/` or `kueper/`.
 
-```bash
-for p in 1 2 3 4 5 6 7 8 9 10 11 12; do
-  python scripts/main/way/window_auc.py data --participants $p --out results/baseline/P$p
-done
-python scripts/main/way/window_auc_merge.py data results/baseline
-python scripts/supplementary/way/plot_window_auc.py results/baseline/baseline_auc_errorbars.csv results/baseline/baseline.png
-```
-
-Add `--rest all` to use all inter-trial time as rest instead of matched rest.
-
-**Pseudo-online detection and slope test** (each stage caches per participant; about 7 min for all 12):
-
-```bash
-for stage in score evaluate summarize; do
-  python scripts/main/way/pseudo_online.py data results/baseline --out results/pseudo_online --stage $stage
-done
-```
-
-**LED timer under the Gao et al. protocol** (reads the trial windows from the original archives):
-
-```bash
-python scripts/supplementary/way/gao_timer.py data data/zips --out results/gao_timer
-python scripts/supplementary/way/gao_timer.py data data/zips --out results/gao_timer --summarize-only
-```
+| Figure | Scripts in `scripts/main/` |
+| :-- | :-- |
+| 1. Window-level AUC | `way/window_auc.py`, `way/window_auc_merge.py`, `thapa/window_auc.py`, `kueper/window_auc.py`, `timing_model.py` |
+| 2. Information gain | `information_gain.py` (with injection), `decoder_scores.py`, `decoder_cutoff.py` |
+| 3. Detection | `detection_curves.py` |
+| 4. Deconvolution | `way/pseudo_online.py`, `thapa/pseudo_online.py`, `thapa/tone_latency.py`, `way/deconvolution.py`, `thapa/deconvolution.py`, `kernel_amplitude.py`, `measured_amplitude.py` |
 
 ## Roadmap
 
-- [x] Alignment, causal features, matched rest, nested-CV baseline (P1–P3)
-- [x] All 12 participants, with a cue-only reference (development series)
-- [x] Pseudo-online detector at 1 false alarm per minute, with an LED timer, a rate-matched random detector and operating curves (development series)
-- [x] Slope test: do detections follow the hand or the LED? (development series)
-- [ ] EEG: separate LED-locked and movement-locked components by regression-based deconvolution
-- [ ] Test series, scored once, with paired sign-flip tests across participants
+- [x] Timing model, information gain, detection and deconvolution on the development sets of all three datasets
+- [x] Full reproduction from the raw archives, rehearsed bit for bit
+- [ ] Pre-register the analysis and score the held-out test sets once
+- [ ] Paper
+- [ ] A general tool: any detector's scores and event times in; information gain over timing and detection at actual false-alarm rates out
+
+## License
+
+BSD 3-Clause, see [`LICENSE`](LICENSE).
 
 ## Acknowledgements
 
-Data: M. D. Luciw, E. Jarocka and B. B. Edin, "Multi-channel EEG recordings during 3,936 grasp and lift trials with varying weight and friction," *Scientific Data* 1, 140047 (2014), CC BY 4.0.
+Data: M. D. Luciw, E. Jarocka and B. B. Edin, "Multi-channel EEG recordings during 3,936 grasp and lift trials with varying weight and friction," *Scientific Data* 1, 140047 (2014), CC BY 4.0. B. R. Thapa, J. Boggess and J. Bae, "A large electroencephalogram database of freewill reaching and grasping tasks for brain machine interfaces," *Scientific Data* 12 (2025). N. Kueper et al., EEG dataset of unilateral and bilateral movement executions, Zenodo, doi:10.5281/zenodo.17940098.

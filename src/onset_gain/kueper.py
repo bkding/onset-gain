@@ -124,8 +124,9 @@ def marker_times(mk, code):
     return np.sort(mk.loc[mk['code'] == code, 'time'].to_numpy())
 
 
-def dev_sets(split, pid):
-    return split[(split['participant'] == pid) & (split['split'] == 'dev')]
+def dev_sets(split, pid, test=False):
+    keep = ('dev', 'test') if test else ('dev',)
+    return split[(split['participant'] == pid) & split['split'].isin(keep)]
 
 
 def _markers(raw):

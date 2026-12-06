@@ -28,7 +28,8 @@ def main():
     parser = argparse.ArgumentParser(description='Thapa dev runs: window-level EEG, EOG-only and '
                                                  'cue-only AUC under three rest definitions.')
     parser.add_argument('data_root', help='extracted BIDS folder')
-    parser.add_argument('events_dir', help='folder holding events_sub##.csv from onsets_thapa.py')
+    parser.add_argument('events_dir', help='folder holding events_sub##.csv from '
+                                           'prepare/thapa/onsets.py')
     parser.add_argument('--subjects', default=','.join(str(s) for s in PARTICIPANTS['thapa']))
     parser.add_argument('--out', default='thapa_baseline_out')
     parser.add_argument('--stage', choices=('fit', 'summarize'), default='fit')
@@ -37,6 +38,8 @@ def main():
     parser.add_argument('--coupling', help='per_subject.csv with the tone-to-onset median')
     parser.add_argument('--labels', choices=('dataset', 'audit'), default='dataset')
     parser.add_argument('--ica', help='folder holding fold-wise cleaner_<sub>_<run>.npz')
+    parser.add_argument('--causal-sample', action='store_true',
+                        help='features at the last sample at or before each grid point')
     args = parser.parse_args()
 
     out_dir = Path(args.out)
@@ -45,12 +48,13 @@ def main():
     if args.stage == 'fit':
         for sub in subs:
             fit_subject(Path(args.data_root), Path(args.events_dir), sub, out_dir,
-                        args.exclude_manual, args.labels, args.ica)
+                        args.exclude_manual, args.labels, args.ica, args.causal_sample)
     else:
         summarize(subs, out_dir, args.coupling)
 
 
-def fit_subject(root, events_dir, sub, out_dir, exclude_manual, labels='dataset', ica=None):
+def fit_subject(root, events_dir, sub, out_dir, exclude_manual, labels='dataset', ica=None,
+                causal=False):
     if (out_dir / f'folds_sub{sub:02d}.csv').exists():
         print(f'sub-{sub:02d}: cached')
         return
@@ -66,7 +70,8 @@ def fit_subject(root, events_dir, sub, out_dir, exclude_manual, labels='dataset'
         for rest in RESTS:
             t, label = label_times(data['duration'], ev, rest, keep)
             t, label = t[label >= 0], label[label >= 0]
-            w = pd.concat([eeg_features(data['eeg'], t), eog_features(data['eog'], t)], axis=1)
+            w = pd.concat([eeg_features(data['eeg'], t, causal=causal),
+                           eog_features(data['eog'], t, causal)], axis=1)
             w['cue']   = cue_state(t, ev).astype(float)
             w['label'] = label
             w['run']   = run
@@ -89,7 +94,8 @@ def fit_subject(root, events_dir, sub, out_dir, exclude_manual, labels='dataset'
             cleaner = load_cleaner(ica, sub, held)
             parts   = []
             for run, g in w.groupby('run', sort=True):
-                eeg = eeg_features(clean(raw[run][0], cleaner, raw[run][1]), g['t'].to_numpy())
+                eeg = eeg_features(clean(raw[run][0], cleaner, raw[run][1]), g['t'].to_numpy(),
+                                   causal=causal)
                 parts.append(pd.concat([eeg, g.drop(columns=eeg.columns)
                                          .reset_index(drop=True)], axis=1))
             rows += _cross_validate(sub, rest, pd.concat(parts, ignore_index=True), held)

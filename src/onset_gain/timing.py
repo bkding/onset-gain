@@ -188,9 +188,9 @@ def time_since_on(t, on, off):
     return np.where(state > 0, time_since(t, on), 0.0), state
 
 
-def unit_features(unit, cleaner):
+def unit_features(unit, cleaner, causal=False):
     eeg = clean(unit['eeg'], cleaner, unit['eog'])
-    parts = [eeg_features(eeg, unit['t']), unit['time'].reset_index(drop=True)]
+    parts = [eeg_features(eeg, unit['t'], causal=causal), unit['time'].reset_index(drop=True)]
     if unit['emg'] is not None:
         parts.insert(1, unit['emg'].reset_index(drop=True))
     return pd.concat(parts, axis=1)

@@ -35,7 +35,7 @@ def main():
                                                  'Botzer and Karniel 2009 regression method, '
                                                  'compared with audit and EMG onset.')
     parser.add_argument('data_root', help='folder holding P1, P2, ... subfolders')
-    parser.add_argument('onsets_audit', help='onsets_audit.csv from onsets_way.py')
+    parser.add_argument('onsets_audit', help='onsets_audit.csv from prepare/way/onsets.py')
     parser.add_argument('--participants', default='1,2,3,4,5,6,7,8,9,10,11,12')
     parser.add_argument('--out', default='onset_method_out')
     parser.add_argument('--stage', choices=('estimate', 'summarize'), default='estimate')

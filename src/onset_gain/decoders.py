@@ -33,6 +33,9 @@ INFER_BATCH = 4096
 # Inner networks: chronological groups of training runs.
 INNER_GROUPS = 3
 
+# One training run per fold (Kueper): inner groups and strict training scores from its time blocks.
+TIME_BLOCKS = ('kueper',)
+
 
 def decoder_input(eeg, low, cfg, car):
     # Causal band-pass and anti-alias filter at the native rate, common average first if car.

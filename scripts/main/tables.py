@@ -1,0 +1,349 @@
+import argparse
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from onset_gain.online import flip_p
+from onset_gain.slots import PRE_KEYS, POST_KEYS, boot_ci, holm
+
+# Datasets and the second-stage mode of the main analysis.
+DATASETS = ('way', 'thapa', 'kueper')
+MODE     = 'strict'
+
+# Information-gain rows per dataset: comparison -> name in the tables.
+GAIN_ROWS = {'way':    {'Time|-': 'Timing', 'EEG|Time': 'EEG over timing',
+                        'EMG|Time': 'EMG over timing', 'EEG+EMG|Time': 'EEG and EMG over timing',
+                        'EEG|Time+EMG': 'EEG over timing and EMG'},
+             'thapa':  {'Time|-': 'Timing', 'EEG|Time': 'EEG over timing'},
+             'kueper': {'Time|-': 'Timing', 'EEG|Time': 'EEG over timing'}}
+KEY_ORDER = PRE_KEYS + POST_KEYS + ('det',)
+
+# Positive control: WAY EMG over timing at onset, at least 10 of 12 positive and Holm p < 0.05.
+CONTROL = ('EMG|Time', '+0.00', 10, 0.05)
+
+# EEGNet: lead slots and the Holm set.
+EEGNET_KEYS = ('-0.50', '+0.00')
+EXTREME     = 20.0 # nat per trial in one held-out run
+
+# Injection: amplitudes, lead slots, test level.
+AMPS     = (2, 5, 10, 20) # uV
+INJ_KEYS = ('-0.50', '-0.20', '+0.00')
+ALPHA    = 0.05
+
+# Detection: windows and actual false-alarm rates of the cell table, rate of the curve.
+WINDOWS    = ('end+0.00', 'end+0.15')
+RATES      = (0.5, 1.0, 2.0)
+CURVE_RATE = 1.0
+
+# Window-level AUC: WAY matched-rest models, Kueper task-timing feature.
+WAY_WINDOW    = ('Cue (LED on)', 'EMG', 'EEG', 'EEG+EMG')
+KUEPER_WINDOW = ('Time since last movement', 'EEG')
+
+# Deconvolution: main quantities of the EEG score.
+DECONV = ('d_led', 'd_hand_pre', 'led_minus_pre', 'd_hand_post', 'd_shared')
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Main tables of the paper from the output '
+                                                 'folders listed by reproduce.sh.')
+    parser.add_argument('steps', help='steps_<clip>.txt written by reproduce.sh')
+    parser.add_argument('--off', help='steps_off.txt, for the clip on-off comparison')
+    parser.add_argument('--out', required=True)
+    args = parser.parse_args()
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    dirs = read_steps(args.steps)
+    ran  = lambda analysis, ds: (dirs.get(f'main.{ds}.{analysis}') or Path('-')).exists()
+
+    # Information gain, positive control and first-stage AUC.
+    sets = [ds for ds in DATASETS if ran('information_gain', ds)]
+    gain = [gain_rows(dirs, ds) for ds in sets]
+    if ran('information_gain_audit', 'thapa'):
+        gain.append(gain_rows(dirs, 'thapa', 'information_gain_audit', 'thapa, kinematic onsets'))
+    nets = [eegnet_rows(dirs, ds) for ds in sets if ran('eegnet', ds)]
+    gain = pd.concat(gain + [g for g, _ in nets], ignore_index=True)
+    gain.to_csv(out / 'gain.csv', index=False)
+    wide(gain).to_csv(out / 'gain_wide.csv')
+    if nets:
+        pd.concat([e for _, e in nets], ignore_index=True).to_csv(out / 'eegnet_folds.csv',
+                                                                  index=False)
+    if 'way' in sets:
+        positive_control(dirs).to_csv(out / 'positive_control.csv', index=False)
+    slot_auc(dirs, sets).to_csv(out / 'slot_auc.csv', index=False)
+
+    # Injection.
+    inj = [injection(dirs, ds) for ds in ('thapa', 'kueper') if ran('injection', ds)]
+    if inj:
+        for i, name in enumerate(('injection_subjects', 'injection', 'min_detectable')):
+            pd.concat([x[i] for x in inj], ignore_index=True).to_csv(out / f'{name}.csv',
+                                                                     index=False)
+
+    # Detection.
+    det = [detection(dirs, ds) for ds in DATASETS if ran('detection_curves', ds)]
+    if det:
+        cells = pd.concat([c for c, _ in det], ignore_index=True)
+        cells.to_csv(out / 'detection.csv', index=False)
+        pd.concat([t for _, t in det], ignore_index=True).to_csv(out / 'detection_tests.csv',
+                                                                 index=False)
+        cells[cells['rate'] == CURVE_RATE].pivot_table(
+            index=['dataset', 'detector'], columns='window', values='detect').to_csv(
+            out / 'detection_curve.csv')
+
+    # Window level, deconvolution, clipping, and clip on against off.
+    if all(ran(a, ds) for a in ('window_auc', 'timing_model') for ds in DATASETS):
+        window_auc(dirs).to_csv(out / 'window_auc.csv', index=False)
+    if ran('deconvolution', 'way') and ran('deconvolution_ica', 'thapa'):
+        deconvolution(dirs).to_csv(out / 'deconvolution.csv', index=False)
+    clip_gain, clip_det = clipped(dirs, sets)
+    if clip_gain is not None:
+        clip_gain.to_csv(out / 'clipped_gain.csv', index=False)
+    if clip_det is not None:
+        clip_det.to_csv(out / 'clipped_detection.csv', index=False)
+    if args.off:
+        on_off(read_steps(args.off), dirs, sets).to_csv(out / 'clip_on_off.csv', index=False)
+    print(wide(gain).to_string())
+
+
+def read_steps(path):
+    rows = [line.split() for line in Path(path).read_text().splitlines() if line.strip()]
+    base = Path(path).parent
+    return {s: (Path(d) if Path(d).is_absolute() else base / d) for s, d in rows}
+
+
+def step(dirs, ds, analysis):
+    return dirs[f'main.{ds}.{analysis}']
+
+
+def gain_rows(dirs, ds, analysis='information_gain', name=None):
+    g = pd.read_csv(step(dirs, ds, analysis) / 'group_gain.csv', dtype={'key': str})
+    g = g[(g['mode'] == MODE) & g['comparison'].isin(GAIN_ROWS[ds])]
+    g = g.assign(dataset=name or ds, quantity=g['comparison'].map(GAIN_ROWS[ds]))
+    return g.rename(columns={'dI_mean': 'mean'})[
+        ['dataset', 'quantity', 'comparison', 'key', 'n', 'mean', 'ci_low', 'ci_high', 'n_pos',
+         'p', 'p_holm', 'auc_signal']]
+
+
+def eegnet_rows(dirs, ds):
+    folds = pd.concat([pd.read_csv(f, dtype={'key': str, 'pid': str})
+                       for f in sorted(step(dirs, ds, 'eegnet').glob('gain_*.csv'))],
+                      ignore_index=True)
+    folds = folds[(folds['mode'] == MODE) & folds['key'].isin(EEGNET_KEYS)
+                  & (folds['comparison'] == 'EEGNet|Time')]
+    net = _subject_gain(folds)
+    lin = pd.read_csv(step(dirs, ds, 'information_gain') / 'subject_gain.csv',
+                      dtype={'key': str, 'pid': str})
+    lin = lin[(lin['comparison'] == 'EEG|Time') & (lin['mode'] == MODE)
+              & lin['key'].isin(EEGNET_KEYS)][['pid', 'key', 'dI']]
+    m = net.merge(lin, on=['pid', 'key'], suffixes=('', '_linear'))
+    m['diff'] = m['dI'] - m['dI_linear']
+    rows = []
+    for col, quantity, comparison in (('dI', 'EEGNet over timing', 'EEGNet|Time'),
+                                      ('diff', 'EEGNet minus linear EEG', 'EEGNet - EEG')):
+        part = [_group(g[col], ds, quantity, comparison, k) for k, g in m.groupby('key')]
+        part = pd.DataFrame(part)
+        if comparison == 'EEGNet|Time':
+            part['p_holm'] = holm(part['p'].to_numpy())
+        rows.append(part)
+    folds = folds.assign(dataset=ds,
+                         nat_per_trial=(folds['ll1'] - folds['ll0']) / folds['n_trials'])
+    extreme = folds.loc[folds['nat_per_trial'].abs() > EXTREME,
+                        ['dataset', 'pid', 'key', 'held', 'nat_per_trial', 'coef_added']]
+    return pd.concat(rows, ignore_index=True), extreme
+
+
+def positive_control(dirs):
+    comp, key, min_pos, alpha = CONTROL
+    g = pd.read_csv(step(dirs, 'way', 'information_gain') / 'group_gain.csv', dtype={'key': str})
+    r = g[(g['mode'] == MODE) & (g['comparison'] == comp) & (g['key'] == key)].iloc[0]
+    return pd.DataFrame([{'comparison': comp, 'key': key, 'n': r['n'], 'mean': r['dI_mean'],
+                          'ci_low': r['ci_low'], 'ci_high': r['ci_high'], 'n_pos': r['n_pos'],
+                          'p_holm': r['p_holm'],
+                          'passed': bool(r['n_pos'] >= min_pos and r['p_holm'] < alpha)}])
+
+
+def slot_auc(dirs, sets):
+    rows = []
+    for ds in sets:
+        f = pd.read_csv(step(dirs, ds, 'information_gain') / 'gain_folds.csv', dtype={'key': str})
+        f = f[(f['mode'] == MODE) & f['key'].isin(PRE_KEYS)]
+        for key, k in f.groupby('key'):
+            t = k[k['comparison'] == 'Time|-'].groupby('pid')['auc1'].mean()
+            e = k[k['comparison'] == 'EEG|Time'].groupby('pid')['auc_signal'].mean()
+            for model, v in (('Timing', t), ('EEG alone', e)):
+                lo, hi = boot_ci(v)
+                rows.append({'dataset': ds, 'key': key, 'model': model, 'n': len(v),
+                             'auc': v.mean(), 'ci_low': lo, 'ci_high': hi})
+    return _sort_keys(pd.DataFrame(rows), ['dataset', 'model'])
+
+
+def injection(dirs, ds):
+    base = _subject(step(dirs, ds, 'information_gain') / 'subject_gain.csv')
+    parts = []
+    for a in AMPS:
+        inj = _subject(step(dirs, ds, 'injection') / f'A{a}' / 'subject_gain.csv')
+        m = inj.merge(base, on=['pid', 'key'], suffixes=('_injected', '_uninjected'))
+        parts.append(m.assign(dataset=ds, amp=a,
+                              extra=m['dI_injected'] - m['dI_uninjected']))
+    subj = pd.concat(parts, ignore_index=True)
+    group = []
+    for (a, k), g in subj.groupby(['amp', 'key']):
+        d = g['extra'].to_numpy()
+        lo, hi = boot_ci(d)
+        ilo, ihi = boot_ci(g['dI_injected'])
+        group.append({'dataset': ds, 'amp': a, 'key': k, 'n': len(d), 'extra': d.mean(),
+                      'ci_low': lo, 'ci_high': hi, 'n_pos': int((d > 0).sum()), 'p': flip_p(d),
+                      'dI_injected': g['dI_injected'].mean(), 'injected_ci_low': ilo,
+                      'injected_ci_high': ihi, 'dI_uninjected': g['dI_uninjected'].mean()})
+    group = pd.DataFrame(group)
+    group['detected'] = (group['extra'] > 0) & (group['p'] < ALPHA)
+    limit = []
+    for k, g in group.groupby('key'):
+        hit = g[g['detected']].sort_values('amp')
+        limit.append({'dataset': ds, 'key': k,
+                      'min_detectable_uV': hit['amp'].iloc[0] if len(hit) else np.nan,
+                      'n_pos_at_min': hit['n_pos'].iloc[0] if len(hit) else np.nan})
+    return subj, group, pd.DataFrame(limit)
+
+
+def detection(dirs, ds):
+    d = step(dirs, ds, 'detection_curves')
+    per = pd.read_csv(d / 'operating_points_actual.csv')
+    rows = []
+    for (det, win, rate), g in per.groupby(['detector', 'window', 'rate']):
+        lo, hi = boot_ci(g['detect_pct'])
+        rlo, rhi = boot_ci(g['random_pct'])
+        rows.append({'dataset': ds, 'detector': det, 'window': win, 'rate': rate,
+                     'n': int(g['detect_pct'].notna().sum()), 'detect': g['detect_pct'].mean(),
+                     'ci_low': lo, 'ci_high': hi, 'random': g['random_pct'].mean(),
+                     'random_ci_low': rlo, 'random_ci_high': rhi, 'fp': g['fp_per_min'].mean(),
+                     'lead_ms': g['lead_med_ms'].median()})
+    tests = pd.read_csv(d / 'tests_actual.csv')
+    tests = tests[tests['window'].isin(WINDOWS) & tests['rate'].isin(RATES)
+                  & ~tests['test'].str.contains('Random')]
+    return pd.DataFrame(rows), tests.assign(dataset=ds)
+
+
+def window_auc(dirs):
+    rows = []
+    way = pd.read_csv(step(dirs, 'way', 'window_auc') / 'subject_auc.csv')
+    for model in WAY_WINDOW:
+        rows.append(_auc_row('way', 'matched', model, way[model]))
+    thapa = pd.read_csv(step(dirs, 'thapa', 'window_auc') / 'subject_auc.csv', header=[0, 1],
+                        index_col=0)
+    for rest, model in thapa.columns:
+        rows.append(_auc_row('thapa', rest, model, thapa[(rest, model)]))
+    kueper = pd.read_csv(step(dirs, 'kueper', 'timing_model') / 'subject_auc.csv')
+    for model in KUEPER_WINDOW:
+        rows.append(_auc_row('kueper', 'all', model, kueper[model]))
+    for ds in DATASETS:
+        t = pd.read_csv(step(dirs, ds, 'timing_model') / 'subject_auc.csv')
+        for model in ('Time', 'EEG', 'Time+EEG'):
+            rows.append(_auc_row(ds, 'risk set', f'{model} (timing model folds)', t[model]))
+    return pd.DataFrame(rows)
+
+
+def deconvolution(dirs):
+    rows = []
+    for ds, analysis in (('way', 'deconvolution'), ('thapa', 'deconvolution_ica')):
+        t = pd.read_csv(step(dirs, ds, analysis) / 'tests_split.csv')
+        t = t[(t['signal'] == 'eeg_score') & t['quantity'].isin(DECONV)]
+        rows.append(t.assign(dataset=ds))
+    return pd.concat(rows, ignore_index=True)
+
+
+def clipped(dirs, sets):
+    gain, det = [], []
+    for ds in sets:
+        for analysis in ('information_gain', 'eegnet', 'detection_curves'):
+            if not step(dirs, ds, analysis).exists():
+                continue
+            files = [f for f in sorted(step(dirs, ds, analysis).glob('clip_*.csv'))
+                     if f.name != 'clip_folds.csv']
+            if files:
+                c = pd.concat([pd.read_csv(f, dtype={'key': str}) for f in files],
+                              ignore_index=True).assign(dataset=ds, analysis=analysis)
+                (det if analysis == 'detection_curves' else gain).append(c)
+    g = d = None
+    if gain:
+        c = pd.concat(gain, ignore_index=True)
+        c = c[(c['stage'] == 'M1') & (c['mode'] == MODE)]
+        g = _clip_summary(c, ['dataset', 'analysis', 'comparison', 'key', 'column'])
+    if det:
+        d = _clip_summary(pd.concat(det, ignore_index=True), ['dataset', 'detector', 'role',
+                                                               'column'])
+    return g, d
+
+
+def on_off(off, on, sets):
+    rows = []
+    for ds in sets:
+        a = pd.read_csv(step(off, ds, 'information_gain') / 'group_gain.csv', dtype={'key': str})
+        b = pd.read_csv(step(on, ds, 'information_gain') / 'group_gain.csv', dtype={'key': str})
+        a, b = (x[(x['mode'] == MODE) & x['comparison'].isin(GAIN_ROWS[ds])] for x in (a, b))
+        m = a.merge(b, on=['comparison', 'key'], suffixes=('_off', '_on'))
+        m = m.assign(dataset=ds, holm_off=m['p_holm_off'] < ALPHA, holm_on=m['p_holm_on'] < ALPHA)
+        rows.append(m[['dataset', 'comparison', 'key', 'dI_mean_off', 'dI_mean_on', 'n_pos_off',
+                       'n_pos_on', 'p_holm_off', 'p_holm_on', 'holm_off', 'holm_on']])
+    return _sort_keys(pd.concat(rows, ignore_index=True), ['dataset', 'comparison'])
+
+
+def wide(gain):
+    cell = gain.apply(lambda r: f"{r['mean']:+.3f}{_star(r)} ({int(r['n_pos'])}/{int(r['n'])})",
+                      axis=1)
+    w = gain.assign(cell=cell).pivot_table(index=['dataset', 'quantity'], columns='key',
+                                           values='cell', aggfunc='first')
+    return w[[k for k in KEY_ORDER if k in w.columns]]
+
+
+def _star(r):
+    return '*' if pd.notna(r.get('p_holm')) and r['p_holm'] < ALPHA else ''
+
+
+def _clip_summary(c, keys):
+    c = c.assign(clipped=(c['n_low'] + c['n_high']) > 0)
+    g = (c.groupby(keys).agg(n=('n', 'sum'), n_low=('n_low', 'sum'), n_high=('n_high', 'sum'),
+                             folds=('held', 'size'), folds_clipped=('clipped', 'sum'))
+          .reset_index())
+    g['frac_clipped'] = (g['n_low'] + g['n_high']) / g['n']
+    return _sort_keys(g, keys[:-2]) if 'key' in keys else g
+
+
+def _subject(path):
+    s = pd.read_csv(path, dtype={'key': str, 'pid': str})
+    s = s[(s['comparison'] == 'EEG|Time') & (s['mode'] == MODE) & s['key'].isin(INJ_KEYS)]
+    return s[['pid', 'key', 'dI']]
+
+
+def _subject_gain(folds):
+    s = (folds.groupby(['pid', 'key'])
+              .agg(ll0=('ll0', 'sum'), ll1=('ll1', 'sum'), n_trials=('n_trials', 'sum'))
+              .reset_index())
+    s['dI'] = (s['ll1'] - s['ll0']) / (s['n_trials'] * np.log(2))
+    return s
+
+
+def _group(x, ds, quantity, comparison, key):
+    x = x.to_numpy()
+    lo, hi = boot_ci(x)
+    return {'dataset': ds, 'quantity': quantity, 'comparison': comparison, 'key': key,
+            'n': len(x), 'mean': x.mean(), 'ci_low': lo, 'ci_high': hi,
+            'n_pos': int((x > 0).sum()), 'p': flip_p(x), 'p_holm': np.nan}
+
+
+def _auc_row(ds, rest, model, v):
+    v = pd.to_numeric(v, errors='coerce').dropna()
+    lo, hi = boot_ci(v)
+    return {'dataset': ds, 'rest': rest, 'model': model, 'n': len(v), 'auc': v.mean(),
+            'ci_low': lo, 'ci_high': hi}
+
+
+def _sort_keys(df, by):
+    order = {k: i for i, k in enumerate(KEY_ORDER)}
+    return (df.assign(_o=df['key'].map(order)).sort_values(by + ['_o'])
+              .drop(columns='_o').reset_index(drop=True))
+
+
+if __name__ == '__main__':
+    main()

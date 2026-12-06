@@ -16,7 +16,7 @@ def main():
                                                  'slopes on alternative reaction times and by RT '
                                                  'bin.')
     parser.add_argument('online_dir', help='pseudo_online_way folder')
-    parser.add_argument('onsets', help='onsets_audit.csv from onsets_way.py')
+    parser.add_argument('onsets', help='onsets_audit.csv from prepare/way/onsets.py')
     parser.add_argument('--out', required=True)
     args = parser.parse_args()
     online, out = Path(args.online_dir), Path(args.out)

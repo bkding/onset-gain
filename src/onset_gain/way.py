@@ -30,7 +30,7 @@ def lift_table(pdir, pid):
     return lifts, col, lifts[:, col['StartTime']] - lifts[:, col['LEDOn']]
 
 
-def load_lifts(pdir, pid, labels='dataset'):
+def load_lifts(pdir, pid, labels='dataset', test=False):
     lifts, col, t0 = lift_table(pdir, pid)
 
     # Event times on the series clock.
@@ -42,10 +42,14 @@ def load_lifts(pdir, pid, labels='dataset'):
         'block':      lifts[:, col['BlockType']].astype(int),
     })
 
-    # Audit hand start on dev series, missing for excluded and test trials.
+    # Audit hand start on dev series, and on test series at unblinding; missing for excluded trials.
     if labels in ('audit', 'audit_strict', 'audit_bk'):
-        audit = (pd.read_csv(pdir / f'P{pid}_onsets_{labels}.csv')
-                 .set_index(['run', 'lift'])['onset'])
+        audit = pd.read_csv(pdir / f'P{pid}_onsets_{labels}.csv')
+        if test:
+            if labels != 'audit':
+                raise ValueError('test series carry the audit labels only')
+            audit = pd.concat([audit, pd.read_csv(pdir / f'P{pid}_onsets_{labels}_test.csv')])
+        audit = audit.set_index(['run', 'lift'])['onset']
         key   = pd.MultiIndex.from_arrays([events['run'], lifts[:, col['Lift']].astype(int)])
         events['hand_start_dataset'] = events['hand_start']
         events['hand_start']         = audit.reindex(key).to_numpy()

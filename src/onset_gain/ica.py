@@ -96,10 +96,10 @@ def save_cleaner(path, cleaner):
     np.savez_compressed(path, **{k: np.asarray(v) for k, v in cleaner.items()})
 
 
-def clean_features(d, cleaner, region='central'):
+def clean_features(d, cleaner, region='central', causal=False):
     # EEG feature columns of one run recomputed with the cleaner of a fold.
     X   = d['X'].copy()
-    eeg = eeg_features(clean(d['eeg'], cleaner, d.get('eog')), d['t'], region)
+    eeg = eeg_features(clean(d['eeg'], cleaner, d.get('eog')), d['t'], region, causal=causal)
     X[eeg.columns] = eeg.to_numpy()
     return {**d, 'X': X}
 

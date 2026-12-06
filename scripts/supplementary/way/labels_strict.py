@@ -13,7 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description='WAY labels without trials whose onset threshold '
                                                  'is above 5 cm/s, written next to the audit '
                                                  'labels.')
-    parser.add_argument('onsets', help='onsets_audit.csv from onsets_way.py')
+    parser.add_argument('onsets', help='onsets_audit.csv from prepare/way/onsets.py')
     parser.add_argument('data_root', help='WAY data folder holding P#_onsets_audit.csv')
     parser.add_argument('--out', required=True)
     args = parser.parse_args()

@@ -44,7 +44,8 @@ def main():
                                                  'EEG into LED-locked and hand-start-locked parts '
                                                  'on WAY-EEG-GAL dev series.')
     parser.add_argument('data_root', help='folder holding P1, P2, ... subfolders')
-    parser.add_argument('scores_dir', help='folder holding scores_P#.npz from pseudo_online_way.py')
+    parser.add_argument('scores_dir', help='folder holding scores_P#.npz from '
+                                           'main/way/pseudo_online.py')
     parser.add_argument('--participants', default='1,2,3,4,5,6,7,8,9,10,11,12')
     parser.add_argument('--out', default='deconvolution_out')
     parser.add_argument('--stage', choices=('fit', 'summarize'), default='fit')

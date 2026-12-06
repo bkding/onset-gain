@@ -82,8 +82,11 @@ def load_events(table, sub, ses, mat_run):
     return _validity(ev).sort_values('tone').reset_index(drop=True)
 
 
-def read_events(events_dir, sub, labels='dataset'):
+def read_events(events_dir, sub, labels='dataset', test=False):
     ev = pd.read_csv(Path(events_dir) / f'events_sub{sub:02d}.csv')
+    if test:
+        ev = pd.concat([ev, pd.read_csv(Path(events_dir) / f'events_test_sub{sub:02d}.csv')
+                        .assign(test=True)], ignore_index=True)
     return audit_labels(ev) if labels == 'audit' else ev
 
 

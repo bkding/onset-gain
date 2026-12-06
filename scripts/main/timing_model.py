@@ -41,6 +41,8 @@ def main():
     parser.add_argument('--no-score', action='store_true', help='window level only')
     parser.add_argument('--ica', help='folder holding cleaner_<pid>_<run>.npz')
     parser.add_argument('--target-fp', type=float, default=TARGET_FP)
+    parser.add_argument('--causal-sample', action='store_true',
+                        help='features at the last sample at or before each grid point')
     args = parser.parse_args()
 
     out_dir = Path(args.out)
@@ -58,7 +60,8 @@ def fit_participant(args, pid, models, out_dir):
     if (out_dir / f'folds_{pid}.csv').exists():
         print(f'{pid}: cached')
         return
-    units = load_runs(args.dataset, args.data_root, pid, args.events, args.labels)
+    units = load_runs(args.dataset, args.data_root, pid, args.events, args.labels,
+                      args.causal_sample)
     runs  = sorted(units)
     refs  = REFERENCES[args.dataset]
     score = not args.no_score
@@ -68,7 +71,7 @@ def fit_participant(args, pid, models, out_dir):
     for held in runs:
         train_runs = [r for r in runs if r != held]
         cleaner    = load_cleaner(args.ica, pid, held)
-        X = {r: unit_features(units[r], cleaner) for r in runs}
+        X = {r: unit_features(units[r], cleaner, args.causal_sample) for r in runs}
         W_tr = train_windows(units, X, train_runs)
         W_va = unit_windows(units[held], X[held])
         if W_va['label'].nunique() < 2 or W_tr['label'].nunique() < 2:
