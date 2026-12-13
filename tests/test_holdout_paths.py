@@ -1,15 +1,21 @@
 import sys
+import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 
 # Main-text scripts on the import path.
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts' / 'main'))
 
 import conditional_gain  # noqa: E402
+import detection_curves  # noqa: E402
 from onset_gain.conditional import conditional_fit, conditional_select  # noqa: E402
 from onset_gain.config import N_BLOCKS  # noqa: E402
+from onset_gain.decoders import INNER_GROUPS, _inner_groups  # noqa: E402
+from onset_gain.online import choose_threshold, detect_events  # noqa: E402
 from onset_gain.slots import stage2_fit, stage2_logp  # noqa: E402
 
 # Synthetic data: paths reached only with held-out runs, which the development folds never take.
@@ -23,12 +29,16 @@ TOL    = 1e-10     # logit, conditional model at c = 1 against the two-stage mod
 
 
 def main():
-    checks = [('conditional: held-out labels change neither the choice nor the fit',
+    checks = [('EEGNet: two training units in turn, other groupings unchanged', check_eegnet_groups),
+              ('conditional: held-out labels change neither the choice nor the fit',
                check_conditional_labels),
               ('conditional: two training sets, both in the inner groups and the final fit',
                check_conditional_two_sets),
               ('conditional: one feature at c = 1 is the clipped two-stage model',
-               check_conditional_two_stage)]
+               check_conditional_two_stage),
+              ('threshold: never trigger only without a threshold within budget',
+               check_threshold_fallback),
+              ('actual rate: never-trigger point, kept zero point, missing curve', check_origin)]
     bad = 0
     for name, check in checks:
         try:
@@ -43,6 +53,25 @@ def main():
 
 def test_holdout_paths():
     assert main() == 0
+
+
+def check_eegnet_groups():
+    units = {r: {'t': np.arange(N_RUN) * STEP} for r in (1, 2, 3, HELD)}
+    y     = {r: np.zeros(N_RUN, np.int8) for r in units}
+    for time_blocks in (False, True):
+        for train in ([1, 2], [2, 1]):
+            groups, extra = _inner_groups(y, units, train, time_blocks)
+            assert len(groups) == 2 and not extra, 'two units: not two whole-unit folds'
+            assert [(list(s), list(f)) for s, f in groups] == [([2], [1]), ([1], [2])], \
+                'two units: not fitted in turn, earlier first'
+            assert all(v.all() for g in groups for part in g for v in part.values()), \
+                'two units: part of a unit left out'
+    groups, extra = _inner_groups(y, units, [1], True)
+    assert len(groups) == N_BLOCKS and list(extra) == ['gap|{held}|1'], 'single set: not blocks'
+    groups, _ = _inner_groups(y, units, [1, 2, 3], False)
+    assert [list(s) for s, _ in groups] == [[1], [2], [3]], 'three runs: not run groups'
+    groups, extra = _inner_groups(y, units, [1], False)
+    assert len(groups) == INNER_GROUPS and extra, 'single run: not three blocks'
 
 
 def check_conditional_labels():
@@ -77,6 +106,53 @@ def check_conditional_two_stage():
     ref = stage2_logp(stage2_fit(X, y, 1.0, [False, True]), V)[2]
     assert info['n_low'] > 0 and info['n_high'] > 0, 'test data not clipped on both sides'
     assert np.abs(d - ref).max() <= TOL, f'differs by {np.abs(d - ref).max():.2e}'
+
+
+def check_threshold_fallback():
+    t     = np.arange(100) * STEP
+    score = {1: np.arange(100.0)}
+    prep  = {'m_lo': np.array([1.0]), 'm_hi': np.array([2.0]), 'hs': np.array([1.5]),
+             'w_lo': np.array([1.0]), 'w_hi': np.array([1.5]), 'free_min': 0.1}
+    data  = {1: {'t': t, 'prep': prep}}
+    assert choose_threshold(score, data, [1], 0.25) == (np.inf, 0.0, 0.0), 'no fallback'
+    assert not len(detect_events(t, score[1] + 1e6, np.inf)), 'never-trigger point triggered'
+    data[1]['prep'] = {**prep, 'm_hi': np.array([6.0])}
+    th, fp, det = choose_threshold(score, data, [1], 0.25)
+    assert np.isfinite(th) and fp == det == 0, 'zero point within budget not kept'
+    empty = {k: np.array([]) for k in ('hs', 'w_lo', 'w_hi')}
+    for oof, update in [({}, {}), (score, {'free_min': 0}), (score, empty)]:
+        try:
+            choose_threshold(oof, {1: {'t': t, 'prep': {**prep, **update}}}, [1], 0.25)
+        except ValueError:
+            continue
+        raise AssertionError('undefined training rates accepted')
+
+
+def check_origin():
+    # Points (nominal budget, actual rate, detection %) per participant; 4 has no false-alarm time.
+    curves = {1: [(1, 2.0, 30), (2, 3.0, 40)], 2: [(1, 0.5, 0), (2, 3.0, 10)],
+              3: [(1, 0.0, 0), (2, 3.0, 5)], 4: [(1, 0.5, 20), (2, 3.0, 40)]}
+    rows = []
+    for pid, pts in curves.items():
+        for fp, rate, det in pts:
+            rows.append({'pid': pid, 'detector': 'EEG', 'fp_target': fp, 'window': 'end+0.00',
+                         'n_trials': 10, 'n_hit': det / 10, 'n_fp': rate,
+                         'free_min': np.nan if pid == 4 else 1.0, 'detect_pct': det,
+                         'fp_per_min': rate, 'lead_med_ms': 100.0})
+            rows.append({'pid': pid, 'detector': 'Random (EEG)', 'fp_target': fp,
+                         'window': 'end+0.00', 'detect_pct': 1.0, 'fp_per_min': rate})
+    with tempfile.TemporaryDirectory() as tmp:
+        pd.DataFrame(rows).to_csv(Path(tmp) / 'operating_points.csv', index=False)
+        detection_curves.summarize_actual(SimpleNamespace(from_dir=None), Path(tmp))
+        out = pd.read_csv(Path(tmp) / 'operating_points_actual.csv')
+    at = out[out['rate'] == 1.0].set_index('pid')
+    assert at.loc[1, 'origin'] and at.loc[1, 'detect_pct'] == 0, 'none within r: no origin'
+    assert at.loc[1, 'random_pct'] == 0 and np.isnan(at.loc[1, 'lead_med_ms']), 'origin values'
+    assert at.loc[2, 'origin'] and at.loc[2, 'fp_per_min'] == 0, 'zero detection with alarms kept'
+    assert not at.loc[3, 'origin'] and at.loc[3, 'fp_target'] == 1, 'zero point replaced'
+    assert not at.loc[4, 'origin'] and np.isnan(at.loc[4, 'detect_pct']), 'undefined curve filled'
+    assert not out.loc[(out['pid'] == 1) & (out['rate'] == 2.0), 'origin'].iloc[0], \
+        'point within r replaced'
 
 
 def _arr(rng, train):

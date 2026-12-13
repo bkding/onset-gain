@@ -102,13 +102,15 @@ def fit_subject(args, pid, out_dir):
     preps  = PREPS[args.dataset](args, pid, scores['t'])
     runs   = sorted(scores['t'])
     rng    = np.random.default_rng(SEED + zlib.crc32(str(pid).encode()))
+    outer  = folds(runs, scores.get('held', set()))
     rows, thr_rows = [], []
     for det, per_run in scores['det'].items():
-        for held in runs:
-            if held not in per_run:
-                continue
+        if set(per_run) != {h for h, _ in outer}:
+            raise ValueError(f'{pid} {det}: incomplete outer folds')
+        for held, expected in outer:
             s_held, s_train = per_run[held]
             train = sorted(s_train)
+            _check_scores(pid, det, held, train, expected, s_held, s_train, scores['t'])
             data  = {j: {'t': scores['t'][j], 'prep': preps[j][SELECT]} for j in train}
             t     = scores['t'][held]
             for fp in FP_LEVELS:
@@ -171,7 +173,8 @@ def slot_scores(args, pid, key='det'):
     outer  = folds(runs, {r for r in runs if f'holdout|{r}' in arr})
     mode   = main_mode(args)
     strict = mode == 'strict'
-    out    = {'t': {r: arr[f't|{r}'] for r in runs}, 'det': {}}
+    out    = {'t': {r: arr[f't|{r}'] for r in runs}, 'det': {},
+              'held': {r for r in runs if f'holdout|{r}' in arr}}
     names  = list(DETECTORS[args.dataset]) + [n for n in _extra_names(args)]
     clip   = [] if args.score_clip else None
     for det in names:
@@ -246,6 +249,17 @@ def summarize(args, pids, out_dir):
     ev = pd.concat([pd.read_csv(out_dir / f'events_{p}.csv') for p in pids], ignore_index=True)
     ev['leads'] = ev['leads'].fillna('')
     real = ev[ev['rep'] < 0]
+
+    # Every cell over all runs of its participant, with finite counts.
+    cells = ['pid', 'detector', 'fp_target', 'window']
+    if real.duplicated(cells + ['run']).any():
+        raise ValueError('duplicate detection fold')
+    coverage = real.groupby(cells)['run'].agg(frozenset)
+    expected = real.groupby('pid')['run'].agg(frozenset)
+    if any(rs != expected.at[pid] for (pid, *_), rs in coverage.items()):
+        raise ValueError('incomplete detection folds')
+    if not np.isfinite(real[['n_trials', 'n_hit', 'n_fp', 'free_min']]).all().all():
+        raise ValueError('invalid detection counts')
     agg = (real.groupby(['pid', 'detector', 'fp_target', 'window'])
                .agg(n_trials=('n_trials', 'sum'), n_hit=('n_hit', 'sum'), n_fp=('n_fp', 'sum'),
                     free_min=('free_min', 'sum'),
@@ -303,7 +317,9 @@ def summarize(args, pids, out_dir):
 
 
 def summarize_actual(args, out_dir):
-    # Per subject, detector, window and r: best detection with actual rate at most r, else missing.
+    # Per subject, detector, window and r: best detection with actual rate at most r. The
+    # never-trigger point (origin) when none is within r, or when the best one detects nothing
+    # yet has false alarms; missing for a curve with undefined rates.
     src = Path(args.from_dir) if args.from_dir else out_dir
     per = pd.read_csv(src / 'operating_points.csv')
     rnd = per[per['detector'].str.startswith('Random')].set_index(
@@ -311,11 +327,19 @@ def summarize_actual(args, out_dir):
     real = per[~per['detector'].str.startswith('Random')]
     rows = []
     for (pid, det, win), g in real.groupby(['pid', 'detector', 'window']):
+        cols = ['n_trials', 'free_min', 'detect_pct', 'fp_per_min']
+        valid = (np.isfinite(g[cols]).all().all() and (g['n_trials'] > 0).all()
+                 and (g['free_min'] > 0).all())
         for r in ACTUAL_RATES:
             ok = g[g['fp_per_min'] <= r + 1e-12].sort_values(['detect_pct', 'fp_per_min'],
                                                              ascending=[False, True])
-            row = {'pid': pid, 'detector': det, 'window': win, 'rate': r}
-            if len(ok):
+            row = {'pid': pid, 'detector': det, 'window': win, 'rate': r, 'origin': False,
+                   'fp_target': np.nan, 'detect_pct': np.nan, 'fp_per_min': np.nan,
+                   'lead_med_ms': np.nan, 'random_pct': np.nan}
+            if valid and (ok.empty or (ok.iloc[0]['detect_pct'] == 0
+                                       and ok.iloc[0]['fp_per_min'] > 0)):
+                row.update(origin=True, detect_pct=0., fp_per_min=0., random_pct=0.)
+            elif valid:
                 b = ok.iloc[0]
                 key = (pid, f'Random ({det})', b['fp_target'], win)
                 row.update({'fp_target': b['fp_target'], 'detect_pct': b['detect_pct'],
@@ -372,6 +396,15 @@ def _row(pid, run, det, fp, win, rep, r):
             'n_trials': r['n_trials'], 'n_hit': r['n_hit'], 'n_fp': r['n_fp'],
             'free_min': r['free_min'],
             'leads': ';'.join(f'{x:.4f}' for x in r['leads']) if rep < 0 else ''}
+
+
+def _check_scores(pid, det, held, train, expected, s_held, s_train, grids):
+    # All training runs of the fold, each scored on its whole grid; never a fold left out.
+    if train != expected:
+        raise ValueError(f'{pid} {det} {held}: incomplete training folds')
+    for j, s in [(held, s_held), *s_train.items()]:
+        if len(s) != len(grids[j]) or not np.isfinite(s).all() or not np.any(s != NO_SCORE):
+            raise ValueError(f'{pid} {det} {held}: missing scores on {j}')
 
 
 def _clip_rows(info, fit, Z, models):

@@ -31,6 +31,8 @@ CURVE_QUANTILES = 1 - np.logspace(np.log10(2e-5), np.log10(0.6), 90)
 
 
 def detect_events(t, score, thr):
+    if thr == np.inf:
+        return np.empty(0, float)
     above = score >= thr
     edges = np.flatnonzero(above & ~np.r_[False, above[:-1]])
     return refractory(t[edges])
@@ -235,22 +237,38 @@ def flip_p(d, n=200000, seed=0, exact=16):
 
 
 def choose_threshold(oof, data, train_runs, target_fp):
+    # Every training run scored on its whole grid.
+    if not len(train_runs) or set(oof) != set(train_runs):
+        raise ValueError('missing training scores')
+    for j in train_runs:
+        if not len(oof[j]) or len(oof[j]) != len(data[j]['t']) or not np.isfinite(oof[j]).all():
+            raise ValueError(f'invalid training scores on {j}')
     allscores = np.concatenate(list(oof.values()))
     cands     = np.unique(np.quantile(allscores, THR_QUANTILES))[::-1]
-    best, over = (-1.0, np.inf, cands[0]), 0
+    best, over = (-1.0, np.inf, np.inf), 0
+    exhaustive = False
     for th in cands:
         n_hit = n_trial = n_fp = 0
         free  = 0.0
         for j in train_runs:
             r = score_events(detect_events(data[j]['t'], oof[j], th), data[j]['prep'])
             n_hit += r['n_hit']; n_trial += r['n_trials']; n_fp += r['n_fp']; free += r['free_min']
-        fp, det = n_fp / free, n_hit / max(n_trial, 1)
+        if n_trial <= 0 or not np.isfinite(free) or free <= 0:
+            raise ValueError('undefined training detection or false-alarm rate')
+        fp, det = n_fp / free, n_hit / n_trial
         if fp <= target_fp and (det > best[0] or (det == best[0] and fp < best[1])):
             best = (det, fp, th)
+
+        # Downward scan ends after STOP_RUN candidates over STOP_FP; with nothing within budget
+        # yet, it goes on through every candidate.
         over = over + 1 if fp > STOP_FP * target_fp else 0
-        if over >= STOP_RUN:
-            break
-    return best[2], best[1], best[0]
+        if over >= STOP_RUN and not exhaustive:
+            if best[0] >= 0:
+                break
+            exhaustive = True
+
+    # No threshold within budget: never trigger.
+    return (np.inf, 0., 0.) if best[0] < 0 else (best[2], best[1], best[0])
 
 
 def fit_score(data, train_runs, score_run, cols, c):

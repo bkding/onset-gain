@@ -276,16 +276,19 @@ def _strict_xdawn(sig, ends, y, units, train, step, cfg, c, build_xy):
 
 def _inner_groups(y, units, train, time_blocks=False):
     # Four time blocks of the single training run (Kueper), as in the information gain.
-    if time_blocks:
+    if time_blocks and len(train) == 1:
         j = train[0]
         block, gap = block_ids(units[j]['t'])
         groups = [({j: block == b}, {j: (block != b) & ~gap}) for b in range(N_BLOCKS)]
         return groups, {f'gap|{{held}}|{j}': gap}
 
-    # Three chronological run groups; with fewer than three runs, three time blocks with gaps.
-    if len(train) >= INNER_GROUPS:
-        chunks = [[int(x) for x in c]
-                  for c in np.array_split(np.array(sorted(train)), INNER_GROUPS)]
+    # Three chronological run groups, or two runs in turn with the earlier one fitted first; a
+    # single run in three time blocks with gaps.
+    if len(train) >= 2:
+        chunks = [[int(x) for x in c] for c in
+                  np.array_split(np.array(sorted(train)), min(len(train), INNER_GROUPS))]
+        if len(train) == 2:
+            chunks.reverse()
         groups = []
         for c in chunks:
             score = {r: np.ones(len(y[r]), bool) for r in c}
