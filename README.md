@@ -12,7 +12,8 @@ All filters and features are causal, and thresholds are set on training runs onl
 
 - **Timing model** ([`timing.py`](src/onset_gain/timing.py)). A discrete-time hazard model on task-timing variables, with restricted cubic splines.
 - **Lead slots** ([`slots.py`](src/onset_gain/slots.py)). Slots of 0.1 s that end u = −1.0, −0.75, −0.5, −0.3, −0.2, −0.1 and 0 s before onset.
-- **Information gain ΔI(u)** ([`gain.py`](src/onset_gain/gain.py), [`information_gain.py`](scripts/main/information_gain.py)). Each signal (timing, linear EEG, EMG, EEGNet) gives out-of-fold scores; a second-stage logistic regression combines them with the timing scores, strictly nested, with first-stage scores clipped to its training range. The gain is the held-out log-likelihood difference in bits per trial.
+- **Information gain ΔI(u)** ([`gain.py`](src/onset_gain/gain.py), [`information_gain.py`](scripts/main/information_gain.py)). Each signal (timing, linear EEG, EMG, EEGNet) gives out-of-fold scores; a second-stage logistic regression combines them with the timing scores, strictly nested, with first-stage scores clipped to its training range. The gain is the held-out log-likelihood difference in bits per trial. A paired contrast of a later and an earlier slot ([`tables.py`](scripts/main/tables.py)) tests whether it grows toward onset.
+- **Conditional feature model** ([`conditional.py`](src/onset_gain/conditional.py), [`conditional_gain.py`](scripts/main/conditional_gain.py)). A check on the two-stage gain: the timing logit and all features of a signal in one logistic regression, the feature penalty chosen by inner cross-validation and the feature contribution clipped to its training range.
 - **Detection** ([`online.py`](src/onset_gain/online.py), [`detection_curves.py`](scripts/main/detection_curves.py)). Pseudo-online triggers with a 1 s refractory period, thresholds at the actual false-alarm rate on training runs, hits strictly before onset. References: the timing detector and a rate-matched random detector.
 - **Checks.** A positive control (EMG on WAY-EEG-GAL), synthetic onset potentials of known amplitude injected into the EEG to find the smallest detectable one ([`inject.py`](src/onset_gain/inject.py)), and a causality test: replacing signals and events after t₀ leaves every output at or before t₀ unchanged ([`test_causality.py`](tests/test_causality.py)).
 
@@ -53,7 +54,7 @@ src/onset_gain/         the package: methods, and readers for the three datasets
 scripts/prepare/        extraction, events, onset labels, dev/test splits, ocular cleaning
 scripts/main/           analyses of the paper, then tables.py and figures.py
 scripts/supplementary/  supplementary analyses and tables
-tests/                  causality and clipping tests
+tests/                  causality, clipping and held-out path tests
 ```
 
 Scripts used for all three datasets sit at the top of each `scripts/` folder; the others sit in `way/`, `thapa/` or `kueper/`.

@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from onset_gain.conditional import C_SIGNAL
 from onset_gain.online import flip_p
 from onset_gain.slots import PRE_KEYS, POST_KEYS, boot_ci, holm
 
@@ -25,6 +26,15 @@ CONTROL = ('EMG|Time', '+0.00', 10, 0.05)
 # EEGNet: lead slots and the Holm set.
 EEGNET_KEYS = ('-0.50', '+0.00')
 EXTREME     = 20.0 # nat per trial in one held-out run
+
+# Conditional feature model: signals per dataset, quantities and comparisons of its two gains.
+CONDITIONAL = {'way': ('EEG', 'EMG'), 'thapa': ('EEG',), 'kueper': ('EEG',)}
+CONDITIONAL_ROWS = (('dI', 'Conditional {s} over timing', '{s} features|Time'),
+                    ('diff', 'Conditional minus two-stage {s}', '{s} features - {s}'))
+
+# Paired lead contrast of the two-stage EEG gain: (later slot, earlier slot), per dataset.
+CONTRAST      = ('-0.10', '-0.50')
+CONTRAST_SETS = ('thapa', 'kueper')
 
 # Injection: amplitudes, lead slots, test level.
 AMPS     = (2, 5, 10, 20) # uV
@@ -72,6 +82,21 @@ def main():
     if 'way' in sets:
         positive_control(dirs).to_csv(out / 'positive_control.csv', index=False)
     slot_auc(dirs, sets).to_csv(out / 'slot_auc.csv', index=False)
+
+    # Conditional feature model, its EMG positive control, and the paired lead contrast.
+    cond = [conditional(dirs, ds) for ds in sets if ran('conditional_gain', ds)]
+    if cond:
+        subj, group, fits = (pd.concat([x[i] for x in cond], ignore_index=True) for i in range(3))
+        subj.to_csv(out / 'conditional_subjects.csv', index=False)
+        group.to_csv(out / 'conditional_gain.csv', index=False)
+        fits.to_csv(out / 'conditional_fits.csv', index=False)
+        if (group['comparison'] == 'EMG features|Time').any():
+            conditional_control(group).to_csv(out / 'conditional_control.csv', index=False)
+    lead = [lead_contrast(dirs, ds) for ds in CONTRAST_SETS if ds in sets]
+    if lead:
+        pd.concat([s for s, _ in lead], ignore_index=True).to_csv(
+            out / 'lead_contrast_subjects.csv', index=False)
+        pd.DataFrame([g for _, g in lead]).to_csv(out / 'lead_contrast.csv', index=False)
 
     # Injection.
     inj = [injection(dirs, ds) for ds in ('thapa', 'kueper') if ran('injection', ds)]
@@ -161,6 +186,75 @@ def positive_control(dirs):
                           'ci_low': r['ci_low'], 'ci_high': r['ci_high'], 'n_pos': r['n_pos'],
                           'p_holm': r['p_holm'],
                           'passed': bool(r['n_pos'] >= min_pos and r['p_holm'] < alpha)}])
+
+
+def conditional(dirs, ds):
+    # Conditional and two-stage gains on the same folds; per participant summed over folds.
+    d = step(dirs, ds, 'conditional_gain')
+    folds = pd.concat([pd.read_csv(f, dtype={'key': str})
+                       for f in sorted(d.glob('conditional_*.csv'))], ignore_index=True)
+    two = pd.read_csv(step(dirs, ds, 'information_gain') / 'gain_folds.csv', dtype={'key': str})
+    two = two[(two['mode'] == MODE) & two['key'].isin(PRE_KEYS)]
+    subj, group, fits = [], [], []
+    for name in CONDITIONAL[ds]:
+        f = folds[folds['signal'] == name]
+        both = f.merge(two[two['comparison'] == f'{name}|Time'], on=['pid', 'key', 'held'],
+                       suffixes=('', '_two_stage'))
+        assert len(both) == len(f) == (two['comparison'] == f'{name}|Time').sum(), \
+            f'{ds} {name}: folds differ from the two-stage gain'
+        assert (both['n_pos'] == both['n_pos_two_stage']).all() \
+            and (both['n_neg'] == both['n_neg_two_stage']).all(), f'{ds} {name}: rows differ'
+        s = (both.groupby(['pid', 'key'])
+                 .agg(ll0=('ll0', 'sum'), ll1=('ll1', 'sum'), ll=('ll', 'sum'),
+                      n_trials=('n_trials', 'sum'))
+                 .reset_index())
+        bits = s['n_trials'] * np.log(2)
+        s = s.assign(dataset=ds, signal=name, dI_two_stage=(s['ll1'] - s['ll0']) / bits,
+                     dI=(s['ll'] - s['ll0']) / bits, diff=(s['ll'] - s['ll1']) / bits)
+        subj.append(s)
+
+        # Seven pre-onset slots per gain, Holm within each.
+        for col, quantity, comparison in CONDITIONAL_ROWS:
+            part = pd.DataFrame([_group(s.loc[s['key'] == k, col], ds, quantity.format(s=name),
+                                        comparison.format(s=name), k) for k in PRE_KEYS])
+            part['p_holm'] = holm(part['p'].to_numpy())
+            part['two_stage'] = [s.loc[s['key'] == k, 'dI_two_stage'].mean() for k in PRE_KEYS]
+            group.append(part)
+
+        # Penalty choice, clipping and convergence of the outer fits.
+        fits.append({'dataset': ds, 'signal': name, 'fits': len(f),
+                     'c_lowest': int((f['c'] == C_SIGNAL[0]).sum()),
+                     'c_highest': int((f['c'] == C_SIGNAL[-1]).sum()),
+                     'n_eval': int((f['n_pos'] + f['n_neg']).sum()), 'n_low': int(f['n_low'].sum()),
+                     'n_high': int(f['n_high'].sum()), 'max_iterations': int(f['iterations'].max()),
+                     'unconverged': int((~f['converged']).sum())})
+    return pd.concat(subj, ignore_index=True), pd.concat(group, ignore_index=True), \
+        pd.DataFrame(fits)
+
+
+def conditional_control(group):
+    # EMG features over timing at onset, the same rule as the two-stage positive control.
+    _, key, min_pos, alpha = CONTROL
+    r = group[(group['comparison'] == 'EMG features|Time') & (group['key'] == key)].iloc[0]
+    return pd.DataFrame([{'comparison': r['comparison'], 'key': key, 'n': r['n'],
+                          'mean': r['mean'], 'ci_low': r['ci_low'], 'ci_high': r['ci_high'],
+                          'n_pos': r['n_pos'], 'p_holm': r['p_holm'],
+                          'passed': bool(r['n_pos'] >= min_pos and r['p_holm'] < alpha)}])
+
+
+def lead_contrast(dirs, ds):
+    # Two-stage EEG gain, later minus earlier slot, for participants with both; one test per set.
+    s = pd.read_csv(step(dirs, ds, 'information_gain') / 'subject_gain.csv', dtype={'key': str})
+    s = s[(s['comparison'] == 'EEG|Time') & (s['mode'] == MODE)].set_index('pid')
+    late, early = (s[s['key'] == k][['n_trials', 'dI']] for k in CONTRAST)
+    m = late.join(early, how='inner', lsuffix='_late', rsuffix='_early').sort_index()
+    m = m.assign(dataset=ds, diff=m['dI_late'] - m['dI_early']).reset_index()
+    d = m['diff'].to_numpy()
+    lo, hi = boot_ci(d)
+    return m, {'dataset': ds, 'late': CONTRAST[0], 'early': CONTRAST[1], 'n': len(d),
+               'dI_late': m['dI_late'].mean(), 'dI_early': m['dI_early'].mean(),
+               'mean': d.mean(), 'ci_low': lo, 'ci_high': hi, 'n_pos': int((d > 0).sum()),
+               'p': flip_p(d)}
 
 
 def slot_auc(dirs, sets):

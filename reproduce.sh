@@ -124,6 +124,9 @@ main.thapa.injection_fit
 main.thapa.injection                         clip
 main.kueper.injection_fit
 main.kueper.injection                        clip
+main.way.conditional_gain                    held
+main.thapa.conditional_gain                  held
+main.kueper.conditional_gain                 held
 main.way.eegnet_fit                          held
 main.way.eegnet                              clip held
 main.thapa.eegnet_fit                        held
@@ -382,6 +385,12 @@ step_main_thapa_injection_fit()  { injection_fit thapa 3; }
 step_main_kueper_injection_fit() { injection_fit kueper 1; }
 step_main_thapa_injection()      { injection_gain thapa; }
 step_main_kueper_injection()     { injection_gain kueper; }
+
+
+# Main: conditional feature model, the timing logit and all features of a signal in one regression.
+step_main_way_conditional_gain()    { conditional way; }
+step_main_thapa_conditional_gain()  { conditional thapa --causal-sample; }
+step_main_kueper_conditional_gain() { conditional kueper; }
 
 
 # Main: EEGNet with inner networks, GPU, one participant at a time.
@@ -795,6 +804,21 @@ f1_gain() {
 
 _gain_one() {
   py 1 "$D/logs/gain_$1.txt" scripts/main/information_gain.py $2 --participants "$1" --stage gain
+}
+
+conditional() {
+  # Timing scores first: WAY's come from the clipped timing fit.
+  local ds=$1 s; shift
+  s=$(out_dir "main.$ds.information_gain_fit")
+  [ "$ds" = way ] && s="$(time_dir way),$s"
+  local a="$(ds_args "$ds") --scores $s --ica $(out_dir "prepare.$ds.ica") --out $D $*"
+  a="$a $(holdout_arg "$ds")"
+  each 6 "$ds" _conditional_one "$a" || return 1
+  need conditional_{}.csv "$ds"
+}
+
+_conditional_one() {
+  py 1 "$D/logs/fit_$1.txt" scripts/main/conditional_gain.py $2 --participants "$1"
 }
 
 injection_fit() {
