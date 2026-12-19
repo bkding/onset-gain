@@ -63,6 +63,7 @@ Scripts used for all three datasets sit at the top of each `scripts/` folder; th
 | :-- | :-- |
 | 1. Window-level AUC | `way/window_auc.py`, `way/window_auc_merge.py`, `thapa/window_auc.py`, `kueper/window_auc.py`, `timing_model.py` |
 | 2. Information gain | `information_gain.py` (with injection), `decoder_scores.py`, `decoder_cutoff.py` |
+| Gain split: when and which trial | `gain_split.py` |
 | 3. Detection | `detection_curves.py` |
 | 4. Deconvolution | `way/pseudo_online.py`, `thapa/pseudo_online.py`, `thapa/tone_latency.py`, `way/deconvolution.py`, `thapa/deconvolution.py`, `kernel_amplitude.py`, `measured_amplitude.py` |
 

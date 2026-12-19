@@ -124,6 +124,7 @@ main.thapa.injection_fit
 main.thapa.injection                         clip
 main.kueper.injection_fit
 main.kueper.injection                        clip
+main.summary.gain_split                      clip held
 main.way.conditional_gain                    held
 main.thapa.conditional_gain                  held
 main.kueper.conditional_gain                 held
@@ -385,6 +386,16 @@ step_main_thapa_injection_fit()  { injection_fit thapa 3; }
 step_main_kueper_injection_fit() { injection_fit kueper 1; }
 step_main_thapa_injection()      { injection_gain thapa; }
 step_main_kueper_injection()     { injection_gain kueper; }
+
+
+# Main: gain split per stratum of task time, into how many trials start and which ones.
+step_main_summary_gain_split() {
+  local ds ok=0
+  for ds in way thapa kueper; do
+    gain_split "$ds" || ok=1
+  done
+  return $ok
+}
 
 
 # Main: conditional feature model, the timing logit and all features of a signal in one regression.
@@ -819,6 +830,24 @@ conditional() {
 
 _conditional_one() {
   py 1 "$D/logs/fit_$1.txt" scripts/main/conditional_gain.py $2 --participants "$1"
+}
+
+gain_split() {
+  # Second-stage folder first, then WAY's fit folder; the injected potential on dev runs only.
+  local ds=$1 s; s=$(out_dir "main.$ds.information_gain")
+  [ "$ds" = way ] && s="$s,$(out_dir main.way.information_gain_fit)"
+  local a="$(ds_args "$ds") --scores $s --out $D $S2 $CLIPFLAG $(holdout_arg "$ds")"
+  if [ -z "$HOLDOUT" ] && [ "$ds" != way ]; then
+    a="$a --injected $(out_dir "main.$ds.injection")/A10,$(out_dir "main.$ds.information_gain_fit")"
+  fi
+  each 4 "$ds" _gain_split_one "$ds" "$a" || return 1
+  py 1 "$D/run_log_$ds.txt" scripts/main/gain_split.py $a --participants "$(ids_csv "$ds")" \
+    --stage summarize || return 1
+  need "folds/${ds}_{}.csv" "$ds" && need_one "group_split_$ds.csv"
+}
+
+_gain_split_one() {
+  py 1 "$D/logs/split_$2_$1.txt" scripts/main/gain_split.py $3 --participants "$1"
 }
 
 injection_fit() {
