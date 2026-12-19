@@ -15,11 +15,11 @@ from onset_gain.online import flip_p
 from onset_gain.runs import TEST
 from onset_gain.slots import PRE_KEYS, boot_ci, holm
 
-# Known signals, dev runs only: WAY EMG at onset, and EEG with the injected 10 uV potential (its A10
-# folder) at the injected leads.
+# Known signals, dev runs only: WAY EMG at onset, and EEG with the injected 10 uV potential at the
+# injected leads.
 KNOWN_EMG      = ('+0.00',)
 KNOWN_INJECTED = ('-0.50', '-0.20', '+0.00')
-INJECTED       = 'EEG_A10' # signal label of the injected EEG
+INJECTED       = 'EEG injected'
 
 # Fold columns summed per participant.
 SUMS = ['n_trials', 'n_pos', 'll0', 'll1', 'when0', 'which0', 'when1', 'which1', 'whichU',
@@ -301,7 +301,7 @@ def _known(s, ds, out_dir):
                                       m['when'] - m['when_base'])
     for k, g in m[m['key'].isin(KNOWN_INJECTED)].groupby('key'):
         r = _describe(g, ['dI', 'which', 'when', 'ceiling'])
-        out.append({'dataset': ds, 'signal': 'A10 minus none', 'key': k, **r})
+        out.append({'dataset': ds, 'signal': f'{INJECTED} minus EEG', 'key': k, **r})
     if not out:
         return
     out = pd.DataFrame(out)
