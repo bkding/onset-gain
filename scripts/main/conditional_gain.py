@@ -51,7 +51,7 @@ def fit_subject(args, pid, out_dir):
     assert all(np.array_equal(units[r]['t'], arr[f't|{r}']) for r in runs), 'grids differ'
     print(f'{pid}: loaded runs {runs}', flush=True)
 
-    rows, losses = [], []
+    rows, losses, logits = [], [], {}
     for held, train in folds(runs, held_out(units)):
         feats = {}
         if 'EMG' in signals:
@@ -66,11 +66,16 @@ def fit_subject(args, pid, out_dir):
                     continue
                 X, y, group, V, y_h = _rows(arr, feats[name], name, held, train, k)
                 d, info, loss = conditional_select(X, y, group, V)
+                logits[f'{name}|{k}|{held}'] = d
                 cell = {'pid': pid, 'signal': name, 'key': k, 'held': held}
                 rows.append({**cell, 'n_pos': int(y_h.sum()), 'n_neg': int((y_h == 0).sum()),
                              'll': logit_log_lik(y_h, d), **info})
                 losses += [{**cell, 'c': c, 'loss': x} for c, x in zip(C_SIGNAL, loss)]
         print(f'  {pid} {held}: done', flush=True)
+
+    # Held-out logits per signal, lead and unit, over the labeled points, for the gain split; the
+    # fold table last, as it marks the participant done.
+    np.savez(out_dir / f'logit_{pid}.npz', **logits)
     pd.DataFrame(losses).to_csv(out_dir / f'selection_{pid}.csv', index=False)
     pd.DataFrame(rows).to_csv(path, index=False)
     print(f'{pid}: done, test runs {"scored" if args.holdout == TEST else "untouched"}',

@@ -6,7 +6,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from onset_gain.gain_split import check_units, layout, log_esp, split_terms, split_units
+from onset_gain.gain_split import (check_units, layout, log_esp, logit_model, split_terms,
+                                   split_units)
 from onset_gain.runs import TEST
 from onset_gain.slots import log_lik
 
@@ -34,7 +35,9 @@ def main():
               ('time-only signal: which is zero', check_time_only),
               ('trial-level signal: which share near 1 - 1/n, zero with one trial',
                check_trial_level),
-              ('units: held-out runs only with --holdout, and only those', check_held_units)]
+              ('units: held-out runs only with --holdout, and only those', check_held_units),
+              ('logit model: M1 from given logits, M0 kept, when plus which its log-likelihood',
+               check_logit_model)]
     bad = 0
     for name, check in checks:
         try:
@@ -134,6 +137,23 @@ def check_held_units(_):
     check_units(1, [2], [1, 2], [])
     _refused('a dev run at unblinding', check_units, 1, [2], [1, 2], [3])
     _refused('a run without events', check_units, 1, [3], [1, 2], [])
+
+
+def check_logit_model(_):
+    rng = np.random.default_rng(SEED + 1)
+    m   = 300
+    d0, d1 = rng.normal(-3, 1, m), rng.normal(-3, 1.5, m)
+    y   = (rng.random(m) < 1 / (1 + np.exp(-d1))).astype(int)
+    fit = lambda d: (-np.logaddexp(0, -d), -np.logaddexp(0, d), d)
+    f   = {'y': y, 'm0': fit(d0), 'm1': fit(d0 + 1), 'll1': 0.0}
+    g   = logit_model(f, d1)
+    assert g['m0'] is f['m0'] and f['ll1'] == 0.0, 'M0 or the refit changed'
+    assert np.array_equal(g['m1'][2], d1), 'M1 logits not the given ones'
+    assert g['ll1'] == log_lik(y, *fit(d1)[:2]), 'M1 log-likelihood not from the given logits'
+    when, which = split_terms(y, g['m1'][2], g['m1'][1], layout(rng.integers(0, 40, m)))
+    assert abs(when + which - g['ll1']) <= TOL_ID, 'when plus which not the log-likelihood'
+    assert logit_model(f, None) is None, 'a fold without logits kept'
+    _refused('logits of another length', logit_model, f, d1[:-1])
 
 
 def _refused(case, f, *args):

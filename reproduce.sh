@@ -128,12 +128,14 @@ main.summary.gain_split                      clip held
 main.way.conditional_gain                    held
 main.thapa.conditional_gain                  held
 main.kueper.conditional_gain                 held
+main.summary.gain_split_conditional          clip held
 main.way.eegnet_fit                          held
 main.way.eegnet                              clip held
 main.thapa.eegnet_fit                        held
 main.thapa.eegnet                            clip held
 main.kueper.eegnet_fit                       held
 main.kueper.eegnet                           clip held
+main.summary.gain_split_eegnet               clip held
 main.way.detection_curves                    clip held
 main.thapa.detection_curves                  clip held
 main.kueper.detection_curves                 clip held
@@ -403,6 +405,14 @@ step_main_way_conditional_gain()    { conditional way; }
 step_main_thapa_conditional_gain()  { conditional thapa --causal-sample; }
 step_main_kueper_conditional_gain() { conditional kueper; }
 
+step_main_summary_gain_split_conditional() {
+  local ds ok=0
+  for ds in way thapa kueper; do
+    gain_split_conditional "$ds" || ok=1
+  done
+  return $ok
+}
+
 
 # Main: EEGNet with inner networks, GPU, one participant at a time.
 step_main_way_eegnet_fit()    { eegnet_fit way; }
@@ -411,6 +421,14 @@ step_main_kueper_eegnet_fit() { eegnet_fit kueper; }
 step_main_way_eegnet()        { eegnet_gain way; }
 step_main_thapa_eegnet()      { eegnet_gain thapa; }
 step_main_kueper_eegnet()     { eegnet_gain kueper; }
+
+step_main_summary_gain_split_eegnet() {
+  local ds ok=0
+  for ds in way thapa kueper; do
+    gain_split_eegnet "$ds" || ok=1
+  done
+  return $ok
+}
 
 
 # Main: detection curves at the actual false-alarm rate; the timing-model source as a record.
@@ -825,7 +843,7 @@ conditional() {
   local a="$(ds_args "$ds") --scores $s --ica $(out_dir "prepare.$ds.ica") --out $D $*"
   a="$a $(holdout_arg "$ds")"
   each 6 "$ds" _conditional_one "$a" || return 1
-  need conditional_{}.csv "$ds"
+  need conditional_{}.csv "$ds" && need logit_{}.npz "$ds"
 }
 
 _conditional_one() {
@@ -848,6 +866,29 @@ gain_split() {
 
 _gain_split_one() {
   py 1 "$D/logs/split_$2_$1.txt" scripts/main/gain_split.py $3 --participants "$1"
+}
+
+gain_split_eegnet() {
+  # EEGNet's second-stage folder first, then the timing folder its second stage read.
+  local ds=$1
+  local a="$(ds_args "$ds") --signal EEGNet --scores $(out_dir "main.$ds.eegnet"),$(time_dir "$ds")"
+  a="$a --out $D $S2 $CLIPFLAG $(holdout_arg "$ds")"
+  each 4 "$ds" _gain_split_one "$ds" "$a" || return 1
+  py 1 "$D/run_log_$ds.txt" scripts/main/gain_split.py $a --participants "$(ids_csv "$ds")" \
+    --stage summarize || return 1
+  need "folds/${ds}_{}.csv" "$ds" && need_one "group_split_$ds.csv"
+}
+
+gain_split_conditional() {
+  # The conditional model's held-out logits; M0 from the folders of the EEG gain split.
+  local ds=$1 s; s=$(out_dir "main.$ds.information_gain")
+  [ "$ds" = way ] && s="$s,$(out_dir main.way.information_gain_fit)"
+  local a="$(ds_args "$ds") --signal conditional --conditional $(out_dir "main.$ds.conditional_gain")"
+  a="$a --scores $s --out $D $S2 $CLIPFLAG $(holdout_arg "$ds")"
+  each 4 "$ds" _gain_split_one "$ds" "$a" || return 1
+  py 1 "$D/run_log_$ds.txt" scripts/main/gain_split.py $a --participants "$(ids_csv "$ds")" \
+    --stage summarize || return 1
+  need "folds/${ds}_{}.csv" "$ds" && need_one "group_split_$ds.csv"
 }
 
 injection_fit() {

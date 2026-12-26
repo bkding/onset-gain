@@ -13,8 +13,10 @@ from .timing import state_between, time_since, time_since_on
 BINNINGS = {'w50': (50, 0), 'w25': (25, 0), 'w50s25': (50, 25)}
 
 
-def split_rows(ds, pid, signal, arr, ev, units, base, added, keys, c2, mode, clip, cache):
-    # Fold rows of one signal: every lead, unit split and binning; the clock cached per unit.
+def split_rows(ds, pid, signal, arr, ev, units, base, added, keys, c2, mode, clip, cache,
+               logits=None):
+    # Fold rows of one signal: every lead, unit split and binning; the clock cached per unit. With
+    # logits (lead|unit -> held-out logits), M1 is the model they give and M0 is refitted as usual.
     runs  = sorted({int(x.split('|')[1]) for x in arr if x.startswith('t|')})
     flags = [m != 'Time' for m in base + added] if clip else None
     rows  = []
@@ -27,6 +29,8 @@ def split_rows(ds, pid, signal, arr, ev, units, base, added, keys, c2, mode, cli
         state, kk, tau, dev, grid, t0_dev = cache[held]
         for k in keys:
             f = refit(arr, runs, k, base, added, held, flags, c2, mode)
+            if f is not None and logits is not None:
+                f = logit_model(f, logits.get(f'{k}|{held}'))
             if f is None:
                 continue
             lab = arr[f'lab|{k}|{held}']
@@ -69,6 +73,16 @@ def refit(arr, runs, k, base, added, held, flags, c2, mode):
     m0, m1 = stage2_logp(f0, Z_h[:, :nb]), stage2_logp(f1, Z_h)
     return {'keep': keep, 'y': y, 'm0': m0, 'm1': m1, 'n_trials': _n_trials(y_h),
             'll0': log_lik(y, m0[0], m0[1]), 'll1': log_lik(y, m1[0], m1[1])}
+
+
+def logit_model(f, d):
+    # A refit with M1 replaced by held-out logits over the same points; None without them.
+    if d is None:
+        return None
+    if len(d) != len(f['y']):
+        raise ValueError(f'{len(d)} logits for {len(f["y"])} labeled points')
+    m1 = (-np.logaddexp(0, -d), -np.logaddexp(0, d), d)
+    return {**f, 'm1': m1, 'll1': log_lik(f['y'], m1[0], m1[1])}
 
 
 def split_units(arr, holdout, pid):
