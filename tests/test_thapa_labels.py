@@ -8,6 +8,11 @@ import pandas as pd
 from onset_gain import thapa
 from onset_gain.config import PRE_ONSET
 
+# Thapa scripts on the import path.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts' / 'main' / 'thapa'))
+
+import trial_overlap  # noqa: E402
+
 # Synthetic Thapa trials covering each way the dataset and audit labels can disagree: onset and
 # audit onset after the tone, in s; NaN where missing.
 GAP    = 20.0 # s, between tones
@@ -32,7 +37,8 @@ def main():
               ('common with held-out events: the same intersection on their trials',
                check_test_rows),
               ('common: positive grid points only before the onsets of common trials',
-               check_grid)]
+               check_grid),
+              ('overlap: counts per run, held-out runs marked under each holdout', check_overlap)]
     bad = 0
     for name, check in checks:
         try:
@@ -94,6 +100,24 @@ def check_grid(tmp):
     for onset in c.loc[~c['valid'], 'onset'].dropna():
         assert not (label[(t >= onset - PRE_ONSET) & (t < onset)] == 1).any(), \
             'positives before an excluded trial'
+
+
+def check_overlap(tmp):
+    # Dataset valid: trials 1, 2, 3, 7; audit valid: 1, 5, 6, 7.
+    _write(tmp)
+    _table(run=2, first=FIRST + GAP * len(TRIALS)).to_csv(tmp / 'events_test_sub01.csv',
+                                                         index=False)
+    want = {'trials': 7, 'valid_dataset': 4, 'valid_kinematic': 4, 'valid_both': 2,
+            'dataset_only': 2, 'kinematic_only': 2}
+    dev = trial_overlap.overlap(tmp, [1])
+    assert dev['run'].tolist() == [1] and not dev['held'].any(), 'dev: runs or held'
+    assert all(dev[c].iloc[0] == n for c, n in want.items()), dev.to_dict('records')
+    test = trial_overlap.overlap(tmp, [1], 'test')
+    assert test['run'].tolist() == [1, 2] and test['held'].tolist() == [False, True], 'test runs'
+    assert all((test[c] == n).all() for c, n in want.items()), 'test counts'
+    pd.DataFrame({'participant': [1], 'run': [1]}).to_csv(tmp / 'pseudo.csv', index=False)
+    pseudo = trial_overlap.overlap(tmp, [1], str(tmp / 'pseudo.csv'))
+    assert pseudo['held'].tolist() == [True] and len(pseudo) == 1, 'pseudo held-out run'
 
 
 def _read(tmp):

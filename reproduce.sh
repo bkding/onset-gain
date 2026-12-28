@@ -127,6 +127,7 @@ main.thapa.injection                         clip
 main.kueper.injection_fit
 main.kueper.injection                        clip
 main.summary.gain_split                      clip held
+main.thapa.trial_overlap                     held
 main.thapa.gain_split_onsets                 clip held
 main.way.conditional_gain                    held
 main.thapa.conditional_gain                  held
@@ -412,8 +413,16 @@ step_main_summary_gain_split() {
   return $ok
 }
 
+step_main_thapa_trial_overlap() {
+  # Trials valid under the dataset and the kinematic onsets, per run: same trials or not.
+  py 1 "$D/run_log.txt" scripts/main/thapa/trial_overlap.py "$(events_dir)" --out "$D" \
+    $(holdout_arg thapa) || return 1
+  need_one trial_overlap.csv
+}
+
 step_main_thapa_gain_split_onsets() {
-  # Thapa onset sensitivity on the trials valid under both onsets: dataset and kinematic onsets.
+  # Thapa onset sensitivity: dataset onsets on the trials valid under both onsets, and kinematic
+  # onsets on the trials valid under them.
   local labels base=$D ok=0
   for labels in common audit; do
     D=$base/$labels
@@ -695,7 +704,7 @@ step_main_summary_tables() {
   local off=''
   [ "$CLIP" = on ] && [ -e "$OUT/steps_off.txt" ] && off="--off $(abspath "$OUT/steps_off.txt")"
   py 16 "$D/run_log.txt" scripts/main/tables.py "$(abspath "$OUT/steps_$CLIP.txt")" $off \
-    --out "$D" || return 1
+    $([ -n "$HOLDOUT" ] && echo --held) --out "$D" || return 1
   need_one gain.csv && need_one detection.csv
 }
 

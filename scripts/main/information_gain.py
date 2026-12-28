@@ -164,6 +164,9 @@ def summarize(args, pids, out_dir):
     labs = None
     if all(f.exists() for f in lab_files):
         labs = pd.concat([pd.read_csv(f, dtype={'key': str}) for f in lab_files], ignore_index=True)
+        held = _held_units(out_dir, pids)
+        if held:
+            labs = labs[[(str(p), str(r)) in held for p, r in zip(labs['pid'], labs['run'])]]
         labs.groupby(['pid', 'key'])['n_trials'].sum().unstack('key').to_csv(
             out_dir / 'n_trials.csv')
 
@@ -211,6 +214,16 @@ def summarize(args, pids, out_dir):
         print(group.drop(columns='o').to_string(index=False))
         if labs is not None:
             print(labs.groupby('key')['n_trials'].describe().to_string())
+
+
+def _held_units(out_dir, pids):
+    # (participant, unit) of the held-out units marked in the score files; none on dev runs, where
+    # every unit is scored in turn.
+    held = set()
+    for p in pids:
+        held |= {(str(p), k.split('|')[1]) for k in np.load(out_dir / f'oos_{p}.npz').files
+                 if k.startswith('holdout|')}
+    return held
 
 
 def _timing_builder(ds, clip=False):

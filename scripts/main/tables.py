@@ -6,7 +6,7 @@ import pandas as pd
 
 from onset_gain.conditional import C_SIGNAL
 from onset_gain.online import flip_p
-from onset_gain.slots import PRE_KEYS, POST_KEYS, boot_ci, holm
+from onset_gain.slots import PRE_KEYS, POST_KEYS, boot_ci, by_pid, holm
 
 # Datasets and the second-stage mode of the main analysis.
 DATASETS = ('way', 'thapa', 'kueper')
@@ -32,23 +32,30 @@ CONDITIONAL = {'way': ('EEG', 'EMG'), 'thapa': ('EEG',), 'kueper': ('EEG',)}
 CONDITIONAL_ROWS = (('dI', 'Conditional {s} over timing', '{s} features|Time'),
                     ('diff', 'Conditional minus two-stage {s}', '{s} features - {s}'))
 
-# Gain split, main binning: estimators with their step and subfolder; Thapa onset sensitivity on
-# the trials valid under both onsets.
+# Gain split, main binning: estimators with their step and subfolder; Thapa onset sensitivity with
+# dataset onsets on the trials valid under both onsets, and with kinematic onsets on the trials
+# valid under them.
 SPLIT_BINNING = 'w50'
-SPLITS = {'two-stage':                                  ('summary', 'gain_split', ''),
-          'conditional':                                ('summary', 'gain_split_conditional', ''),
-          'EEGNet':                                     ('summary', 'gain_split_eegnet', ''),
-          'two-stage, dataset onsets, common trials':   ('thapa', 'gain_split_onsets', 'common'),
-          'two-stage, kinematic onsets, common trials': ('thapa', 'gain_split_onsets', 'audit')}
+SPLITS = {'two-stage':                                ('summary', 'gain_split', ''),
+          'conditional':                              ('summary', 'gain_split_conditional', ''),
+          'EEGNet':                                   ('summary', 'gain_split_eegnet', ''),
+          'two-stage, dataset onsets, common trials': ('thapa', 'gain_split_onsets', 'common'),
+          'two-stage, kinematic onsets':              ('thapa', 'gain_split_onsets', 'audit')}
 
 # Per-trial likelihood ratios 2^x of these quantities; paired differences (name, estimator,
-# reference, quantities) on the same participants, leads and strata, estimates and intervals only.
+# reference, quantities, scored on the same rows) per participant, lead and stratum, estimates and
+# intervals only.
 SPLIT_RATIOS = ('dI', 'which')
-SPLIT_DIFFS  = (('conditional minus two-stage', 'conditional', 'two-stage', ('which',)),
-                ('EEGNet minus two-stage', 'EEGNet', 'two-stage', ('which',)),
-                ('dataset minus kinematic onsets, common trials',
-                 'two-stage, dataset onsets, common trials',
-                 'two-stage, kinematic onsets, common trials', ('dI', 'when', 'which')))
+SPLIT_DIFFS  = (('conditional minus two-stage', 'conditional', 'two-stage', ('which',), True),
+                ('EEGNet minus two-stage', 'EEGNet', 'two-stage', ('which',), True),
+                ('dataset onsets on common trials minus kinematic onsets',
+                 'two-stage, dataset onsets, common trials', 'two-stage, kinematic onsets',
+                 ('dI', 'when', 'which'), False))
+
+# Thapa trials valid under each onset definition; the onset analyses use the same trials only
+# where none is valid under the kinematic onsets alone.
+OVERLAP = ('trials', 'valid_dataset', 'valid_kinematic', 'valid_both', 'dataset_only',
+           'kinematic_only')
 
 # Paired lead contrast of the two-stage EEG gain: (later slot, earlier slot), per dataset.
 CONTRAST      = ('-0.10', '-0.50')
@@ -77,12 +84,16 @@ def main():
                                                  'folders listed by reproduce.sh.')
     parser.add_argument('steps', help='steps_<clip>.txt written by reproduce.sh')
     parser.add_argument('--off', help='steps_off.txt, for the clip on-off comparison')
+    parser.add_argument('--held', action='store_true',
+                        help='tables of a --holdout run: only the steps of the held-out pipeline, '
+                             'whose folders lie in that of the steps file; development analyses '
+                             '(injection, window-level AUC, deconvolution) are left out')
     parser.add_argument('--out', required=True)
     args = parser.parse_args()
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    dirs = read_steps(args.steps)
+    dirs = read_steps(args.steps, args.held)
     ran  = lambda analysis, ds: (dirs.get(f'main.{ds}.{analysis}') or Path('-')).exists()
 
     # Information gain, positive control and first-stage AUC.
@@ -116,10 +127,14 @@ def main():
             out / 'lead_contrast_subjects.csv', index=False)
         pd.DataFrame([g for _, g in lead]).to_csv(out / 'lead_contrast.csv', index=False)
 
-    # Gain split: likelihood ratios per trial, and paired differences between estimators.
-    split = split_table(dirs)
+    # Gain split: likelihood ratios per trial, paired differences between estimators, and the
+    # participants and leads left out of a difference.
+    split, pairs = split_table(dirs)
     if split is not None:
         split.to_csv(out / 'gain_split.csv', index=False)
+        pairs.to_csv(out / 'gain_split_pairs.csv', index=False)
+    if ran('trial_overlap', 'thapa'):
+        onset_trials(dirs).to_csv(out / 'onset_trials.csv', index=False)
 
     # Injection.
     inj = [injection(dirs, ds) for ds in ('thapa', 'kueper') if ran('injection', ds)]
@@ -150,14 +165,21 @@ def main():
     if clip_det is not None:
         clip_det.to_csv(out / 'clipped_detection.csv', index=False)
     if args.off:
-        on_off(read_steps(args.off), dirs, sets).to_csv(out / 'clip_on_off.csv', index=False)
+        on_off(read_steps(args.off, args.held), dirs, sets).to_csv(out / 'clip_on_off.csv',
+                                                                   index=False)
     print(wide(gain).to_string())
 
 
-def read_steps(path):
+def read_steps(path, held=False):
+    # Step folders; for a --holdout run only those in the run's own folder, so that no development
+    # output enters a held-out table.
     rows = [line.split() for line in Path(path).read_text().splitlines() if line.strip()]
     base = Path(path).parent
-    return {s: (Path(d) if Path(d).is_absolute() else base / d) for s, d in rows}
+    dirs = {s: (Path(d) if Path(d).is_absolute() else base / d) for s, d in rows}
+    if held:
+        root = base.resolve()
+        dirs = {s: d for s, d in dirs.items() if root in d.resolve().parents}
+    return dirs
 
 
 def step(dirs, ds, analysis):
@@ -184,7 +206,7 @@ def eegnet_rows(dirs, ds):
                       dtype={'key': str, 'pid': str})
     lin = lin[(lin['comparison'] == 'EEG|Time') & (lin['mode'] == MODE)
               & lin['key'].isin(EEGNET_KEYS)][['pid', 'key', 'dI']]
-    m = net.merge(lin, on=['pid', 'key'], suffixes=('', '_linear'))
+    m = by_pid(net.merge(lin, on=['pid', 'key'], suffixes=('', '_linear')))
     m['diff'] = m['dI'] - m['dI_linear']
     rows = []
     for col, quantity, comparison in (('dI', 'EEGNet over timing', 'EEGNet|Time'),
@@ -308,27 +330,48 @@ def split_table(dirs):
                                  'ratio': 2.0 ** r[q], 'ratio_low': 2.0 ** r[f'{q}_lo'],
                                  'ratio_high': 2.0 ** r[f'{q}_hi']})
 
-    # Estimator minus reference per participant and lead, at the estimator's leads.
-    for label, name, ref, quantities in SPLIT_DIFFS:
+    # Estimator minus reference per participant and lead, at the estimator's leads, on the pairs
+    # both splits have; a lead with a failed pair gets no estimate.
+    pairs = []
+    for label, name, ref, quantities, same in SPLIT_DIFFS:
         for ds in DATASETS:
             if (name, ds) not in subj or (ref, ds) not in subj:
                 continue
-            a, b = subj[name, ds], subj[ref, ds]
-            m = a.merge(b, on=['pid', 'key'], suffixes=('', '_ref'))
-            assert len(m) == len(a) == b['key'].isin(a['key']).sum(), \
-                f'{ds}: participants or leads of {name} and {ref} differ'
+            m = _pairs(subj[name, ds], subj[ref, ds], quantities, same)
+            pairs.append(m.loc[m['reason'] != '', ['pid', 'key', 'reason', 'failed']]
+                          .assign(dataset=ds, estimator=label))
             for q in quantities:
                 for k in _keys(m['key']):
-                    x = (m[q] - m[f'{q}_ref'])[m['key'] == k].to_numpy()
-                    lo, hi = boot_ci(x)
+                    g = m[m['key'] == k]
+                    ok = g[g['reason'] == '']
+                    x = (ok[q] - ok[f'{q}_ref']).to_numpy()
+                    failed = int(g['failed'].sum())
+                    lo, hi = (np.nan, np.nan) if failed else boot_ci(x)
                     rows.append({'dataset': ds, 'estimator': label, 'quantity': q, 'key': k,
-                                 'n': len(x), 'mean': x.mean(), 'ci_low': lo, 'ci_high': hi,
-                                 'n_pos': int((x > 0).sum())})
+                                 'n': len(x), 'mean': np.nan if failed or not len(x) else x.mean(),
+                                 'ci_low': lo, 'ci_high': hi, 'n_pos': int((x > 0).sum()),
+                                 'n_missing': len(g) - len(ok) - failed, 'n_failed': failed})
     if not rows:
-        return None
+        return None, None
     cols = ['dataset', 'estimator', 'quantity', 'key', 'n', 'mean', 'ci_low', 'ci_high', 'n_pos',
-            'ratio', 'ratio_low', 'ratio_high']
-    return pd.DataFrame(rows).reindex(columns=cols)
+            'ratio', 'ratio_low', 'ratio_high', 'n_missing', 'n_failed']
+    pairs = pd.concat(pairs, ignore_index=True) if pairs else pd.DataFrame()
+    return pd.DataFrame(rows).reindex(columns=cols), \
+        pairs.reindex(columns=['dataset', 'estimator', 'key', 'pid', 'reason', 'failed'])
+
+
+def onset_trials(dirs):
+    # Per participant and over all, for the held-out and the training units, or the dev runs.
+    t = pd.read_csv(step(dirs, 'thapa', 'trial_overlap') / 'trial_overlap.csv')
+    rest = 'training' if t['held'].any() else 'development'
+    t['units'] = np.where(t['held'], 'held out', rest)
+    rows = []
+    for units, g in t.groupby('units', sort=False):
+        for pid, x in [*g.groupby('pid'), ('all', g)]:
+            rows.append({'units': units, 'pid': pid, 'runs': len(x),
+                         **{c: int(x[c].sum()) for c in OVERLAP},
+                         'same_trials': bool((x['kinematic_only'] == 0).all())})
+    return pd.DataFrame(rows)
 
 
 def slot_auc(dirs, sets):
@@ -505,6 +548,30 @@ def _auc_row(ds, rest, model, v):
     lo, hi = boot_ci(v)
     return {'dataset': ds, 'rest': rest, 'model': model, 'n': len(v), 'auc': v.mean(),
             'ci_low': lo, 'ci_high': hi}
+
+
+def _pairs(a, b, quantities, same):
+    # Every participant of either split at the estimator's leads, with the reason a pair is left
+    # out. A lead missing on one side is normal under different onsets (no eligible trials), a
+    # failure when both score the same rows; so are non-finite values and different rows.
+    pids = sorted(set(a['pid']) | set(b['pid']))
+    grid = pd.DataFrame([(p, k) for p in pids for k in _keys(a['key'])], columns=['pid', 'key'])
+    cols = ['pid', 'key', 'n_trials', 'n_pos', *quantities]
+    m = by_pid(grid.merge(a[cols], how='left', on=['pid', 'key'])
+                   .merge(b[cols], how='left', on=['pid', 'key'], suffixes=('', '_ref')), ['key'])
+    have, have_ref = m['n_trials'].notna(), m['n_trials_ref'].notna()
+    both, one = have & have_ref, have != have_ref
+    vals = m[[*quantities, *(f'{q}_ref' for q in quantities)]].to_numpy(float)
+    bad  = both & ~np.isfinite(vals).all(axis=1)
+    rows = both & same & ((m['n_trials'] != m['n_trials_ref']) | (m['n_pos'] != m['n_pos_ref']))
+    side = np.where(have, 'reference', 'estimator')
+    m['reason'] = np.select([bad, rows, one & same, one, ~have & ~have_ref],
+                            ['non-finite value', 'different evaluation rows',
+                             np.char.add('no estimate for the ', side),
+                             np.char.add('no eligible trials for the ', side),
+                             'no eligible trials for either'], default='')
+    m['failed'] = bad | rows | (one & same)
+    return m
 
 
 def _keys(keys):

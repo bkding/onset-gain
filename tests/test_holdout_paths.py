@@ -12,11 +12,13 @@ sys.path.insert(0, str(ROOT / 'scripts' / 'main'))
 
 import conditional_gain  # noqa: E402
 import detection_curves  # noqa: E402
+import information_gain  # noqa: E402
+import tables  # noqa: E402
 from onset_gain.conditional import conditional_fit, conditional_select  # noqa: E402
 from onset_gain.config import N_BLOCKS  # noqa: E402
 from onset_gain.decoders import INNER_GROUPS, _inner_groups  # noqa: E402
 from onset_gain.online import choose_threshold, detect_events  # noqa: E402
-from onset_gain.slots import stage2_fit, stage2_logp  # noqa: E402
+from onset_gain.slots import PRE_KEYS, stage2_fit, stage2_logp  # noqa: E402
 
 # Synthetic data: paths reached only with held-out runs, which the development folds never take.
 SEED   = 0
@@ -38,7 +40,11 @@ def main():
                check_conditional_two_stage),
               ('threshold: never trigger only without a threshold within budget',
                check_threshold_fallback),
-              ('actual rate: never-trigger point, kept zero point, missing curve', check_origin)]
+              ('actual rate: never-trigger point, kept zero point, missing curve', check_origin),
+              ('trial counts: held-out units only, gains and dev counts unchanged',
+               check_held_trials),
+              ('held-out tables: no development output, the injection among them',
+               check_held_tables)]
     bad = 0
     for name, check in checks:
         try:
@@ -153,6 +159,73 @@ def check_origin():
     assert not at.loc[4, 'origin'] and np.isnan(at.loc[4, 'detect_pct']), 'undefined curve filled'
     assert not out.loc[(out['pid'] == 1) & (out['rate'] == 2.0), 'origin'].iloc[0], \
         'point within r replaced'
+
+
+def check_held_trials():
+    # Two dev runs and one held-out run per participant, the held-out run marked in the score file
+    # or not, as on dev outputs.
+    out = {}
+    for marked in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for pid in (1, 2):
+                pd.DataFrame([{'pid': pid, 'key': KEY, 'run': r, 'n_trials': 10 * r, 'n_pos': 2,
+                               'n_neg': 50} for r in (1, 2, HELD)]).to_csv(
+                    d / f'labels_{pid}.csv', index=False)
+                pd.DataFrame([{'pid': pid, 'key': KEY, 'comparison': 'EEG|Time', 'mode': 'strict',
+                               'held': HELD, 'll0': -50.0, 'll1': -49.0 + pid,
+                               'n_trials': 10 * HELD, 'auc0': .6, 'auc1': .7, 'coef_added': 1.0,
+                               'auc_signal': .65}]).to_csv(d / f'gain_{pid}.csv', index=False)
+                mark = {f'holdout|{HELD}': np.array(True)} if marked else {}
+                np.savez(d / f'oos_{pid}.npz', **{f't|{HELD}': np.zeros(1)}, **mark)
+            information_gain.summarize(SimpleNamespace(score_clip=False, main_mode='strict'),
+                                       [1, 2], d)
+            out[marked] = (pd.read_csv(d / 'n_trials.csv', index_col=0),
+                           pd.read_csv(d / 'group_gain.csv'))
+    assert (out[True][0][KEY] == 10 * HELD).all(), 'held-out count includes the training units'
+    assert (out[False][0][KEY] == 10 * (1 + 2 + HELD)).all(), 'dev count changed'
+    pd.testing.assert_frame_equal(out[True][1], out[False][1])
+
+
+def check_held_tables():
+    # The extra gain of the injected potential is +0.20 on dev runs; the held-out gain without it
+    # is 0.30. A held-out table must not subtract one from the other.
+    with tempfile.TemporaryDirectory() as tmp:
+        dev, held = Path(tmp), Path(tmp) / 'held_x'
+        _gain_dir(dev / 'thapa/information_gain', 0.0)
+        _gain_dir(held / 'thapa/information_gain', 0.3)
+        for a in tables.AMPS:
+            _gain_dir(dev / f'thapa/injection/A{a}', 0.2)
+        steps = {'main.thapa.information_gain': held / 'thapa/information_gain',
+                 'main.thapa.injection': dev / 'thapa/injection',
+                 'main.thapa.window_auc': dev / 'thapa/window_auc',
+                 'main.thapa.eegnet': held / 'thapa/eegnet',
+                 'main.thapa.detection_curves': held / 'thapa/detection_curves'}
+        (held / 'steps_on.txt').write_text(''.join(f'{s} {d}\n' for s, d in steps.items()))
+        out = {}
+        for flag in ([], ['--held']):
+            o = held / f'tables{len(flag)}'
+            sys.argv = ['tables.py', str(held / 'steps_on.txt'), *flag, '--out', str(o)]
+            tables.main()
+            out[bool(flag)] = o
+        inj = pd.read_csv(out[False] / 'injection.csv')
+        assert np.allclose(inj['extra'], -0.1), 'mixed tables not reproduced'
+        assert not (out[True] / 'injection.csv').exists(), 'held-out injection table written'
+        pd.testing.assert_frame_equal(pd.read_csv(out[True] / 'gain.csv'),
+                                      pd.read_csv(out[False] / 'gain.csv'))
+
+
+def _gain_dir(d, dI):
+    # Second-stage tables of three participants with the same EEG gain in every slot.
+    d.mkdir(parents=True)
+    s = pd.DataFrame([{'pid': p, 'key': k, 'comparison': 'EEG|Time', 'mode': 'strict',
+                       'n_trials': 20, 'dI': dI, 'auc1': .7, 'auc_signal': .6}
+                      for p in (1, 2, 3) for k in PRE_KEYS])
+    s.to_csv(d / 'subject_gain.csv', index=False)
+    s.to_csv(d / 'gain_folds.csv', index=False)
+    pd.DataFrame([{'comparison': 'EEG|Time', 'mode': 'strict', 'key': k, 'n': 3, 'dI_mean': dI,
+                   'ci_low': dI, 'ci_high': dI, 'n_pos': 3 * (dI > 0), 'p': .25, 'p_holm': 1.0,
+                   'auc_signal': .6} for k in PRE_KEYS]).to_csv(d / 'group_gain.csv', index=False)
 
 
 def _arr(rng, train):

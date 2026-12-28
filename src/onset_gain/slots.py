@@ -180,3 +180,14 @@ def holm(p):
         run    = max(run, min(1.0, (len(ok) - rank) * p[i]))
         out[i] = run
     return out
+
+
+def by_pid(df, by=()):
+    # Rows by the given columns, then participant, numeric IDs as numbers: the participant order of
+    # the second-stage gain tables, which fixes the bootstrap and sign-flip draws.
+    def key(c):
+        if c.name != 'pid':
+            return c
+        s = c.astype(str)
+        return s.astype(int) if s.str.fullmatch(r'\d+').all() else s
+    return df.sort_values([*by, 'pid'], key=key)

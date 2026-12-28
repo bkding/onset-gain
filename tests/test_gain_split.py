@@ -2,6 +2,7 @@ import itertools
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -10,6 +11,11 @@ from onset_gain.gain_split import (check_units, layout, log_esp, logit_model, sp
                                    split_units)
 from onset_gain.runs import TEST
 from onset_gain.slots import log_lik
+
+# Main-text scripts on the import path: the split script, not the package module of the same name.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts' / 'main'))
+
+import gain_split as split_script  # noqa: E402
 
 # Synthetic strata, all cases from one generator.
 SEED   = 0
@@ -37,7 +43,8 @@ def main():
                check_trial_level),
               ('units: held-out runs only with --holdout, and only those', check_held_units),
               ('logit model: M1 from given logits, M0 kept, when plus which its log-likelihood',
-               check_logit_model)]
+               check_logit_model),
+              ('checks: a non-finite term stops the summary', check_nonfinite)]
     bad = 0
     for name, check in checks:
         try:
@@ -154,6 +161,49 @@ def check_logit_model(_):
     assert abs(when + which - g['ll1']) <= TOL_ID, 'when plus which not the log-likelihood'
     assert logit_model(f, None) is None, 'a fold without logits kept'
     _refused('logits of another length', logit_model, f, d1[:-1])
+
+
+def check_nonfinite(_):
+    # Three participants, EEGNet folds with consistent terms and reference folds; then one fold
+    # with a NaN term, or an infinite log-likelihood in the split and its reference, which the
+    # identity of when plus which cannot catch.
+    cases = {None: {}, 'nan': {'which1': np.nan}, 'inf': {'ll1': -np.inf, 'which1': -np.inf}}
+    for case, change in cases.items():
+        bad = case is not None
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / 'out' / 'folds').mkdir(parents=True)
+            for pid in (1, 2, 3):
+                rows = [_fold(pid, k, b) for k in split_script.EEGNET_KEYS
+                        for b in ('w50', 'w25', 'w50s25')]
+                ref = [{**_fold(pid, k, 'w50'), 'comparison': 'EEGNet|Time', 'mode': 'strict'}
+                       for k in split_script.EEGNET_KEYS]
+                if pid == 2:
+                    rows[0].update(change)
+                    ref[0]['ll1'] = change.get('ll1', ref[0]['ll1'])
+                pd.DataFrame(rows).to_csv(tmp / 'out' / 'folds' / f'thapa_{pid}.csv', index=False)
+                pd.DataFrame(ref).to_csv(tmp / f'gain_{pid}.csv', index=False)
+            args = SimpleNamespace(dataset='thapa', signal='EEGNet', scores=str(tmp),
+                                   injected=None, conditional=None, main_mode='strict')
+            try:
+                split_script.summarize(args, [1, 2, 3], tmp / 'out')
+                stopped = False
+            except SystemExit as e:
+                stopped = 'sums' in str(e)
+            checks = pd.read_csv(tmp / 'out' / 'checks_thapa.csv').set_index('check')
+            assert stopped == bad, f'{case}: stopped {stopped}'
+            assert (checks.loc['sums', 'nonfinite'] > 0) == bad, f'{case}: non-finite count'
+            assert (tmp / 'out' / 'group_split_thapa.csv').exists() != bad, 'summary written'
+
+
+def _fold(pid, key, binning):
+    # One fold of a split whose terms add up: when plus which is the log-likelihood.
+    return {'dataset': 'thapa', 'pid': pid, 'signal': 'EEGNet', 'key': key, 'held': 1,
+            'binning': binning, 'n_trials': 10, 'n_pos': 20, 'n_neg': 300, 'll0': -50.0 - pid,
+            'll1': -48.0, 'when0': -30.0, 'which0': -20.0 - pid, 'when1': -29.0, 'which1': -19.0,
+            'whichU': -21.0, 'n_sum': 100, 'ceil_sum': 15.0, 'n_single': 2, 'dup': 0,
+            'tau_dev': 0.0, 'grid_dev': 0.0, 't0_dev': 0.0, 'align_bad': 0, 'align_runs': 1,
+            'len_ok': True}
 
 
 def _refused(case, f, *args):

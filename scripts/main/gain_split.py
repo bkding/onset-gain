@@ -13,7 +13,7 @@ from onset_gain.config import MIN_RT
 from onset_gain.gain import load_scores, main_mode
 from onset_gain.online import flip_p
 from onset_gain.runs import TEST
-from onset_gain.slots import PRE_KEYS, boot_ci, holm
+from onset_gain.slots import PRE_KEYS, boot_ci, by_pid, holm
 
 # Known signals, dev runs only: WAY EMG at onset, and EEG with the injected 10 uV potential at the
 # injected leads.
@@ -30,6 +30,10 @@ EEGNET_KEYS     = ('-0.50', '+0.00')
 # Fold columns summed per participant.
 SUMS = ['n_trials', 'n_pos', 'll0', 'll1', 'when0', 'which0', 'when1', 'which1', 'whichU',
         'n_sum', 'ceil_sum', 'n_single']
+
+# Terms that must be finite in every fold and participant row.
+FOLD_TERMS    = ['ll0', 'll1', 'when0', 'which0', 'when1', 'which1', 'whichU']
+SUBJECT_TERMS = ['dI', 'when', 'which', 'balance']
 
 # Check limits.
 TOL_LL    = 1e-4  # nats, refit fold against the second-stage gain
@@ -135,7 +139,7 @@ def summarize(args, pids, out_dir):
     if other or (args.signal != 'EEG' and (df['signal'] == 'EEG').any()):
         raise ValueError(f'{ds}: folds hold {sorted(set(df["signal"]))}, not the {main} gain; '
                          'split each gain into its own --out')
-    s  = _subjects(df)
+    s  = by_pid(_subjects(df), ['dataset', 'signal', 'binning', 'key'])
     _checks(args, df, s, out_dir)
     _known(s, ds, out_dir)
 
@@ -266,7 +270,7 @@ def _subjects(df):
 
 def _checks(args, df, s, out_dir):
     # Refit folds and participant gains against the second-stage tables, when plus which against
-    # the gain, and the grid, anchors, labels and strata; stops on failure.
+    # the gain with every term finite, and the grid, anchors, labels and strata; stops on failure.
     ds, w50 = args.dataset, df[df['binning'] == 'w50']
     gaps, refs, missing = [], [], 0
     for (signal, pid), g in w50.groupby(['signal', 'pid']):
@@ -307,7 +311,9 @@ def _checks(args, df, s, out_dir):
              'subject_dI_max': max(sub_gap)}
     sums  = {'fold_nats_max': float(max((df['when0'] + df['which0'] - df['ll0']).abs().max(),
                                         (df['when1'] + df['which1'] - df['ll1']).abs().max())),
-             'subject_bits_max': float(s['id_gap'].max())}
+             'subject_bits_max': float(s['id_gap'].max()),
+             'nonfinite': int((~np.isfinite(df[FOLD_TERMS].to_numpy(float))).sum()
+                              + (~np.isfinite(s[SUBJECT_TERMS].to_numpy(float))).sum())}
     grid  = {'len_ok': bool(df['len_ok'].all()), 'dup': int(df['dup'].sum()),
              'tau_dev_max': float(df['tau_dev'].max()), 'grid_dev_max': float(df['grid_dev'].max()),
              't0_dev_max': float(df['t0_dev'].max()), 'align_bad': int(df['align_bad'].sum()),
@@ -315,7 +321,7 @@ def _checks(args, df, s, out_dir):
     ok_refit = (refit['missing'] == 0 and refit['ll0_max'] <= TOL_LL
                 and refit['ll1_max'] <= TOL_LL and refit['counts_ok']
                 and refit['subject_dI_max'] <= TOL_DI)
-    ok_sums  = sums['subject_bits_max'] <= TOL_SPLIT
+    ok_sums  = sums['subject_bits_max'] <= TOL_SPLIT and sums['nonfinite'] == 0
     ok_grid  = (grid['len_ok'] and grid['dup'] == 0 and grid['tau_dev_max'] <= TOL_TIME
                 and grid['grid_dev_max'] <= TOL_TIME and grid['t0_dev_max'] <= TOL_TIME
                 and grid['align_bad'] == 0)
