@@ -15,7 +15,8 @@ from onset_gain.ica import clean, load_cleaner
 from onset_gain.inject import inject_onsets
 from onset_gain.online import flip_p
 from onset_gain.runs import TEST, folds, held_out, load_runs
-from onset_gain.slots import LABELS, POST_KEYS, PRE_KEYS, boot_ci, holm, slot_labels
+from onset_gain.slots import (LABELS, POST_KEYS, PRE_KEYS, boot_ci, check_finite, holm,
+                              slot_labels)
 from onset_gain.thapa import eog_features
 from onset_gain.timing import N_KNOTS, STATES, TIME_SPEC, make_timing_model
 
@@ -157,6 +158,7 @@ def summarize(args, pids, out_dir):
     gain = pd.concat([pd.read_csv(out_dir / f'gain_{p}.csv', dtype={'key': str}) for p in pids],
                      ignore_index=True)
     gain.to_csv(out_dir / 'gain_folds.csv', index=False)
+    check_finite(gain, ['ll0', 'll1', 'n_trials'], 'second-stage gain')
     if args.score_clip:
         pd.concat([pd.read_csv(out_dir / f'clip_{p}.csv', dtype={'key': str}) for p in pids],
                   ignore_index=True).to_csv(out_dir / 'clip_folds.csv', index=False)

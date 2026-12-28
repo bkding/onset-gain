@@ -182,6 +182,15 @@ def holm(p):
     return out
 
 
+def check_finite(df, cols, what):
+    # Stops on a non-finite log-likelihood or count: sums skip a NaN and the group statistics drop
+    # an infinite gain, so the fold would vanish from the estimate.
+    bad = df[~np.isfinite(df[cols].to_numpy(float)).all(axis=1)]
+    if len(bad):
+        raise SystemExit(f'{what}: {len(bad)} folds with non-finite {", ".join(cols)}, first '
+                         f'{bad.iloc[0][["pid", "key", "held", *cols]].to_dict()}')
+
+
 def by_pid(df, by=()):
     # Rows by the given columns, then participant, numeric IDs as numbers: the participant order of
     # the second-stage gain tables, which fixes the bootstrap and sign-flip draws.

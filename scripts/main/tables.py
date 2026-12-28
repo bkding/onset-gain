@@ -6,7 +6,7 @@ import pandas as pd
 
 from onset_gain.conditional import C_SIGNAL
 from onset_gain.online import flip_p
-from onset_gain.slots import PRE_KEYS, POST_KEYS, boot_ci, by_pid, holm
+from onset_gain.slots import PRE_KEYS, POST_KEYS, boot_ci, by_pid, check_finite, holm
 
 # Datasets and the second-stage mode of the main analysis.
 DATASETS = ('way', 'thapa', 'kueper')
@@ -201,6 +201,7 @@ def eegnet_rows(dirs, ds):
                       ignore_index=True)
     folds = folds[(folds['mode'] == MODE) & folds['key'].isin(EEGNET_KEYS)
                   & (folds['comparison'] == 'EEGNet|Time')]
+    check_finite(folds, ['ll0', 'll1', 'n_trials'], f'{ds} EEGNet gain')
     net = _subject_gain(folds)
     lin = pd.read_csv(step(dirs, ds, 'information_gain') / 'subject_gain.csv',
                       dtype={'key': str, 'pid': str})
@@ -249,6 +250,7 @@ def conditional(dirs, ds):
             f'{ds} {name}: folds differ from the two-stage gain'
         assert (both['n_pos'] == both['n_pos_two_stage']).all() \
             and (both['n_neg'] == both['n_neg_two_stage']).all(), f'{ds} {name}: rows differ'
+        check_finite(both, ['ll0', 'll1', 'll', 'n_trials'], f'{ds} conditional {name} gain')
         s = (both.groupby(['pid', 'key'])
                  .agg(ll0=('ll0', 'sum'), ll1=('ll1', 'sum'), ll=('ll', 'sum'),
                       n_trials=('n_trials', 'sum'))

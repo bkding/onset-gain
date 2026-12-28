@@ -44,7 +44,9 @@ def main():
               ('trial counts: held-out units only, gains and dev counts unchanged',
                check_held_trials),
               ('held-out tables: no development output, the injection among them',
-               check_held_tables)]
+               check_held_tables),
+              ('gains: a non-finite fold stops the second stage, EEGNet and conditional tables',
+               check_finite_gains)]
     bad = 0
     for name, check in checks:
         try:
@@ -213,6 +215,50 @@ def check_held_tables():
         assert not (out[True] / 'injection.csv').exists(), 'held-out injection table written'
         pd.testing.assert_frame_equal(pd.read_csv(out[True] / 'gain.csv'),
                                       pd.read_csv(out[False] / 'gain.csv'))
+
+
+def check_finite_gains():
+    # Two participants, one held-out fold per slot; then one log-likelihood NaN, which the sums
+    # would skip, or -inf, which the group statistics would drop.
+    for value in (None, np.nan, -np.inf):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            gain, net, cond = (d / x for x in ('information_gain', 'eegnet', 'conditional_gain'))
+            for x in (gain, net, cond):
+                x.mkdir()
+            rows = [{'pid': p, 'key': k, 'held': HELD, 'comparison': 'EEG|Time', 'mode': 'strict',
+                     'll0': -50.0, 'll1': -49.0 + p, 'n_trials': 10, 'n_pos': 20, 'n_neg': 300,
+                     'auc0': .6, 'auc1': .7, 'coef_added': 1.0, 'auc_signal': .65}
+                    for p in (1, 2) for k in PRE_KEYS]
+            for p in (1, 2):
+                g = pd.DataFrame([r for r in rows if r['pid'] == p])
+                n = g[g['key'].isin(('-0.50', '+0.00'))].assign(comparison='EEGNet|Time')
+                c = g.assign(signal='EEG', ll=-48.0, c=1.0, n_low=0, n_high=0, iterations=5,
+                             converged=True)
+                if value is not None and p == 2:
+                    for t, col in ((g, 'll1'), (n, 'll1'), (c, 'll')):
+                        t.loc[t.index[0], col] = value
+                g.to_csv(gain / f'gain_{p}.csv', index=False)
+                n.to_csv(net / f'gain_{p}.csv', index=False)
+                c.to_csv(cond / f'conditional_{p}.csv', index=False)
+            stops = {'second stage': _stops(information_gain.summarize, SimpleNamespace(
+                score_clip=False, main_mode='strict'), [1, 2], gain)}
+            g = pd.DataFrame(rows)
+            g.to_csv(gain / 'gain_folds.csv', index=False)
+            g.assign(dI=0.1).to_csv(gain / 'subject_gain.csv', index=False)
+            dirs = {'main.thapa.information_gain': gain, 'main.thapa.eegnet': net,
+                    'main.thapa.conditional_gain': cond}
+            stops['EEGNet'] = _stops(tables.eegnet_rows, dirs, 'thapa')
+            stops['conditional'] = _stops(tables.conditional, dirs, 'thapa')
+            assert all(v == (value is not None) for v in stops.values()), f'{value}: {stops}'
+
+
+def _stops(f, *args):
+    try:
+        f(*args)
+    except SystemExit:
+        return True
+    return False
 
 
 def _gain_dir(d, dI):
