@@ -10,8 +10,11 @@ def add_dataset_args(parser, labels=True):
     parser.add_argument('--events', help='Thapa events folder or Kueper split.csv')
     parser.add_argument('--participants')
     if labels:
-        parser.add_argument('--labels', choices=('dataset', 'audit', 'audit_strict', 'audit_bk'),
-                            help='onset labels (default: audit on WAY, dataset on Thapa)')
+        parser.add_argument('--labels', choices=('dataset', 'audit', 'audit_strict', 'audit_bk',
+                                                 'common'),
+                            help='onset labels (default: audit on WAY, dataset on Thapa; '
+                                 'common: Thapa dataset onsets on the trials valid under both '
+                                 'onsets)')
 
 
 def add_holdout_arg(parser):

@@ -116,8 +116,10 @@ main.way.information_gain_time               held
 main.way.information_gain                    clip held
 main.thapa.information_gain_fit              held
 main.thapa.information_gain                  clip held
-main.thapa.information_gain_audit_fit
-main.thapa.information_gain_audit            clip
+main.thapa.information_gain_audit_fit        held
+main.thapa.information_gain_audit            clip held
+main.thapa.information_gain_common_fit       held
+main.thapa.information_gain_common           clip held
 main.kueper.information_gain_fit             held
 main.kueper.information_gain                 clip held
 main.thapa.injection_fit
@@ -125,6 +127,7 @@ main.thapa.injection                         clip
 main.kueper.injection_fit
 main.kueper.injection                        clip
 main.summary.gain_split                      clip held
+main.thapa.gain_split_onsets                 clip held
 main.way.conditional_gain                    held
 main.thapa.conditional_gain                  held
 main.kueper.conditional_gain                 held
@@ -358,6 +361,11 @@ step_main_thapa_information_gain_audit_fit() {
     --causal-sample --labels audit --keys=-0.50,-0.20,-0.10,+0.00
 }
 
+step_main_thapa_information_gain_common_fit() {
+  SLOT=3 fit thapa 3 --ica "$(out_dir prepare.thapa.ica)" --signals Time,EEG --time-clip $S2 \
+    --causal-sample --labels common --keys=-0.50,-0.20,-0.10,+0.00
+}
+
 step_main_kueper_information_gain_fit() {
   SLOT=3 fit kueper 4 --ica "$(out_dir prepare.kueper.ica)" --signals Time,EEG --time-clip $S2
 }
@@ -380,6 +388,11 @@ step_main_thapa_information_gain_audit() {
     --causal-sample --labels audit --keys=-0.50,-0.20,-0.10,+0.00
 }
 
+step_main_thapa_information_gain_common() {
+  f1_gain thapa main.thapa.information_gain_common_fit --signals Time,EEG --time-clip \
+    --causal-sample --labels common --keys=-0.50,-0.20,-0.10,+0.00
+}
+
 step_main_kueper_information_gain() {
   f1_gain kueper main.kueper.information_gain_fit --signals Time,EEG --time-clip
 }
@@ -396,6 +409,18 @@ step_main_summary_gain_split() {
   for ds in way thapa kueper; do
     gain_split "$ds" || ok=1
   done
+  return $ok
+}
+
+step_main_thapa_gain_split_onsets() {
+  # Thapa onset sensitivity on the trials valid under both onsets: dataset and kinematic onsets.
+  local labels base=$D ok=0
+  for labels in common audit; do
+    D=$base/$labels
+    [ -z "$DRY" ] && mkdir -p "$D/logs"
+    gain_split_onsets "$labels" || ok=1
+  done
+  D=$base
   return $ok
 }
 
@@ -889,6 +914,16 @@ gain_split_conditional() {
   py 1 "$D/run_log_$ds.txt" scripts/main/gain_split.py $a --participants "$(ids_csv "$ds")" \
     --stage summarize || return 1
   need "folds/${ds}_{}.csv" "$ds" && need_one "group_split_$ds.csv"
+}
+
+gain_split_onsets() {
+  # Second-stage folder of the labels' gain step.
+  local a="$(ds_args thapa) --labels $1 --scores $(out_dir "main.thapa.information_gain_$1")"
+  a="$a --out $D $S2 $CLIPFLAG $(holdout_arg thapa)"
+  each 4 thapa _gain_split_one thapa "$a" || return 1
+  py 1 "$D/run_log_thapa.txt" scripts/main/gain_split.py $a --participants "$(ids_csv thapa)" \
+    --stage summarize || return 1
+  need "folds/thapa_{}.csv" thapa && need_one group_split_thapa.csv
 }
 
 injection_fit() {

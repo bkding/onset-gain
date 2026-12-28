@@ -32,6 +32,24 @@ CONDITIONAL = {'way': ('EEG', 'EMG'), 'thapa': ('EEG',), 'kueper': ('EEG',)}
 CONDITIONAL_ROWS = (('dI', 'Conditional {s} over timing', '{s} features|Time'),
                     ('diff', 'Conditional minus two-stage {s}', '{s} features - {s}'))
 
+# Gain split, main binning: estimators with their step and subfolder; Thapa onset sensitivity on
+# the trials valid under both onsets.
+SPLIT_BINNING = 'w50'
+SPLITS = {'two-stage':                                  ('summary', 'gain_split', ''),
+          'conditional':                                ('summary', 'gain_split_conditional', ''),
+          'EEGNet':                                     ('summary', 'gain_split_eegnet', ''),
+          'two-stage, dataset onsets, common trials':   ('thapa', 'gain_split_onsets', 'common'),
+          'two-stage, kinematic onsets, common trials': ('thapa', 'gain_split_onsets', 'audit')}
+
+# Per-trial likelihood ratios 2^x of these quantities; paired differences (name, estimator,
+# reference, quantities) on the same participants, leads and strata, estimates and intervals only.
+SPLIT_RATIOS = ('dI', 'which')
+SPLIT_DIFFS  = (('conditional minus two-stage', 'conditional', 'two-stage', ('which',)),
+                ('EEGNet minus two-stage', 'EEGNet', 'two-stage', ('which',)),
+                ('dataset minus kinematic onsets, common trials',
+                 'two-stage, dataset onsets, common trials',
+                 'two-stage, kinematic onsets, common trials', ('dI', 'when', 'which')))
+
 # Paired lead contrast of the two-stage EEG gain: (later slot, earlier slot), per dataset.
 CONTRAST      = ('-0.10', '-0.50')
 CONTRAST_SETS = ('thapa', 'kueper')
@@ -97,6 +115,11 @@ def main():
         pd.concat([s for s, _ in lead], ignore_index=True).to_csv(
             out / 'lead_contrast_subjects.csv', index=False)
         pd.DataFrame([g for _, g in lead]).to_csv(out / 'lead_contrast.csv', index=False)
+
+    # Gain split: likelihood ratios per trial, and paired differences between estimators.
+    split = split_table(dirs)
+    if split is not None:
+        split.to_csv(out / 'gain_split.csv', index=False)
 
     # Injection.
     inj = [injection(dirs, ds) for ds in ('thapa', 'kueper') if ran('injection', ds)]
@@ -255,6 +278,57 @@ def lead_contrast(dirs, ds):
                'dI_late': m['dI_late'].mean(), 'dI_early': m['dI_early'].mean(),
                'mean': d.mean(), 'ci_low': lo, 'ci_high': hi, 'n_pos': int((d > 0).sum()),
                'p': flip_p(d)}
+
+
+def split_table(dirs):
+    # Group rows of each split, floats read exactly, with 2^x of the mean and the interval ends;
+    # participants kept for the paired differences.
+    subj, rows = {}, []
+    for name, (where, analysis, sub) in SPLITS.items():
+        d = dirs.get(f'main.{where}.{analysis}')
+        if d is None or not (d / sub).exists():
+            continue
+        for ds in DATASETS:
+            f = d / sub / f'group_split_{ds}.csv'
+            if not f.exists():
+                continue
+            g = pd.read_csv(f, dtype={'key': str}, float_precision='round_trip')
+            g = g[g['binning'] == SPLIT_BINNING].set_index('key')
+            s = pd.read_csv(d / sub / f'subject_split_{ds}.csv', dtype={'key': str, 'pid': str},
+                            float_precision='round_trip')
+            s = s[s['binning'] == SPLIT_BINNING]
+            subj[name, ds] = s
+            for q in SPLIT_RATIOS:
+                for k in _keys(g.index):
+                    r = g.loc[k]
+                    rows.append({'dataset': ds, 'estimator': name, 'quantity': q, 'key': k,
+                                 'n': int(r['n']), 'mean': r[q], 'ci_low': r[f'{q}_lo'],
+                                 'ci_high': r[f'{q}_hi'],
+                                 'n_pos': int((s.loc[s['key'] == k, q] > 0).sum()),
+                                 'ratio': 2.0 ** r[q], 'ratio_low': 2.0 ** r[f'{q}_lo'],
+                                 'ratio_high': 2.0 ** r[f'{q}_hi']})
+
+    # Estimator minus reference per participant and lead, at the estimator's leads.
+    for label, name, ref, quantities in SPLIT_DIFFS:
+        for ds in DATASETS:
+            if (name, ds) not in subj or (ref, ds) not in subj:
+                continue
+            a, b = subj[name, ds], subj[ref, ds]
+            m = a.merge(b, on=['pid', 'key'], suffixes=('', '_ref'))
+            assert len(m) == len(a) == b['key'].isin(a['key']).sum(), \
+                f'{ds}: participants or leads of {name} and {ref} differ'
+            for q in quantities:
+                for k in _keys(m['key']):
+                    x = (m[q] - m[f'{q}_ref'])[m['key'] == k].to_numpy()
+                    lo, hi = boot_ci(x)
+                    rows.append({'dataset': ds, 'estimator': label, 'quantity': q, 'key': k,
+                                 'n': len(x), 'mean': x.mean(), 'ci_low': lo, 'ci_high': hi,
+                                 'n_pos': int((x > 0).sum())})
+    if not rows:
+        return None
+    cols = ['dataset', 'estimator', 'quantity', 'key', 'n', 'mean', 'ci_low', 'ci_high', 'n_pos',
+            'ratio', 'ratio_low', 'ratio_high']
+    return pd.DataFrame(rows).reindex(columns=cols)
 
 
 def slot_auc(dirs, sets):
@@ -431,6 +505,11 @@ def _auc_row(ds, rest, model, v):
     lo, hi = boot_ci(v)
     return {'dataset': ds, 'rest': rest, 'model': model, 'n': len(v), 'auc': v.mean(),
             'ci_low': lo, 'ci_high': hi}
+
+
+def _keys(keys):
+    keys = set(keys)
+    return [k for k in KEY_ORDER if k in keys]
 
 
 def _sort_keys(df, by):

@@ -87,7 +87,11 @@ def read_events(events_dir, sub, labels='dataset', test=False):
     if test:
         ev = pd.concat([ev, pd.read_csv(Path(events_dir) / f'events_test_sub{sub:02d}.csv')
                         .assign(test=True)], ignore_index=True)
-    return audit_labels(ev) if labels == 'audit' else ev
+    if labels == 'audit':
+        return audit_labels(ev)
+    if labels == 'common':
+        return common_labels(ev)
+    return ev
 
 
 def audit_labels(ev):
@@ -95,6 +99,13 @@ def audit_labels(ev):
     ev = ev.copy()
     ev['onset'] = ev['audit_onset']
     return _validity(ev)
+
+
+def common_labels(ev):
+    # Dataset onsets as labels, on the trials valid under both the dataset and the audit onsets.
+    ev = ev.copy()
+    ev['valid'] = ev['valid'].astype(bool) & audit_labels(ev)['valid']
+    return ev
 
 
 def motion_masks(ev, before=MASK_BEFORE, returns=True):
